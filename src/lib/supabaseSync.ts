@@ -37,7 +37,15 @@ let authReady: Promise<void> | null = null;
 
 function envValue(name: 'VITE_SUPABASE_URL' | 'VITE_SUPABASE_ANON_KEY'): string {
   const value = import.meta.env[name];
-  return typeof value === 'string' ? value.trim() : '';
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (name === 'VITE_SUPABASE_URL' && trimmed) {
+    try {
+      return new URL(trimmed).origin;
+    } catch {
+      return trimmed.replace(/\/(rest|auth|storage)\/v1\/?$/i, '').replace(/\/+$/, '');
+    }
+  }
+  return trimmed;
 }
 
 export function isSupabaseConfigured(): boolean {
