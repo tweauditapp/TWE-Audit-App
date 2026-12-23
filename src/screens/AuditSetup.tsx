@@ -6,10 +6,12 @@ import { DateField } from '../components/DateField';
 import { GuidedSteps } from '../components/GuidedSteps';
 import { SopCue, StepFooter } from '../components/StepFlow';
 import { LockBanner } from '../components/LockBanner';
+import { SiteCheckInCard } from '../components/SiteCheckInCard';
 import { guidedStepState } from '../lib/auditProgress';
 import { scoreAudit } from '../lib/scoring';
 import { TWE_CENTRES } from '../data/centres';
-import { nowIso, todayIsoDate, yearOf } from '../lib/dates';
+import { newId, nowIso, todayIsoDate, yearOf } from '../lib/dates';
+import { formatCheckInLogDetail } from '../lib/geolocation';
 import {
   duplicateDocumentNumber,
   isValidDocumentNumber,
@@ -17,7 +19,7 @@ import {
 } from '../lib/documentNumber';
 import { currentActor, readCachedIdentity } from '../lib/identity';
 import { auditRepository } from '../storage/indexedDbRepository';
-import type { AuditBundle, AuditMeta, AuditType } from '../types';
+import type { AuditBundle, AuditMeta, AuditType, SiteCheckIn } from '../types';
 import { isAuditLocked } from '../types';
 
 const AUDIT_TYPES: AuditType[] = ['Annual', 'Out-of-Cycle', 'Follow-Up'];
@@ -43,6 +45,7 @@ export function AuditSetup() {
   const [error, setError] = useState('');
   const [warning, setWarning] = useState('');
   const [existing, setExisting] = useState<AuditMeta | null>(null);
+  const [siteCheckIn, setSiteCheckIn] = useState<SiteCheckIn | null>(null);
   const [audits, setAudits] = useState<AuditMeta[]>([]);
 
   useEffect(() => {
@@ -74,6 +77,7 @@ export function AuditSetup() {
       setPersonnelPresent(audit.personnelPresent);
       setPreparedFor(audit.preparedFor);
       setAuditType(audit.auditType);
+      setSiteCheckIn(audit.siteCheckIn ?? null);
     });
   }, [auditId, isNew, searchParams]);
 
@@ -92,6 +96,31 @@ export function AuditSetup() {
       setWarning('');
     }
   }, [audits, documentNumber, existing?.id]);
+
+  async function handleSiteCheckIn(nextCheckIn: SiteCheckIn) {
+    setSiteCheckIn(nextCheckIn);
+    if (!existing || isAuditLocked(existing)) return;
+    const updated: AuditMeta = {
+      ...existing,
+      siteCheckIn: nextCheckIn,
+      updatedAt: nowIso(),
+    };
+    await auditRepository.saveAudit(updated);
+    setExisting(updated);
+    if (bundle) setBundle({ ...bundle, audit: updated });
+    const actor = currentActor();
+    await auditRepository.appendAuditLog({
+      id: newId(),
+      auditId: updated.id,
+      action: 'site_checkin',
+      detail: formatCheckInLogDetail(nextCheckIn),
+      reason: nextCheckIn.reason,
+      createdAt: nowIso(),
+      userId: actor.userId,
+      email: actor.email,
+      name: actor.name,
+    });
+  }
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -136,8 +165,22 @@ export function AuditSetup() {
       updatedByEmail: actor.email,
       createdByName: existing?.createdByName ?? actor.name,
       updatedByName: actor.name,
+      siteCheckIn,
     };
     await auditRepository.saveAudit(audit);
+    if (!existing && siteCheckIn) {
+      await auditRepository.appendAuditLog({
+        id: newId(),
+        auditId: audit.id,
+        action: 'site_checkin',
+        detail: formatCheckInLogDetail(siteCheckIn),
+        reason: siteCheckIn.reason,
+        createdAt: nowIso(),
+        userId: actor.userId,
+        email: actor.email,
+        name: actor.name,
+      });
+    }
     navigate(`/audits/${audit.id}/documentation`);
   }
 
@@ -206,6 +249,13 @@ export function AuditSetup() {
             Choose from the TWE centre list
           </button>
         ) : null}
+
+        <SiteCheckInCard
+          centreName={centreName}
+          checkIn={siteCheckIn}
+          disabled={locked}
+          onCheckIn={(nextCheckIn) => void handleSiteCheckIn(nextCheckIn)}
+        />
 
         <DateField label="Audit date" value={auditDate} onChange={setAuditDate} disabled={locked} />
 

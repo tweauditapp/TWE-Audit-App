@@ -43,6 +43,7 @@ export interface AuditRepository {
   saveFollowUp(followUp: FollowUpRecord): Promise<void>;
   listSyncQueue(): Promise<SyncQueueItem[]>;
   clearSyncQueue(ids: string[]): Promise<void>;
+  purgeSampleSyncQueue(): Promise<void>;
   listAuditLogs(auditId?: string): Promise<AuditLogEntry[]>;
   appendAuditLog(entry: AuditLogEntry): Promise<void>;
   listIssueReports(): Promise<IssueReport[]>;

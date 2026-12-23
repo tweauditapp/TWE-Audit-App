@@ -214,8 +214,25 @@ function issueFromStored(record: StoredIssueReport): IssueReport {
   };
 }
 
-async function enqueue(entity: string, entityId: string): Promise<void> {
+const KNOWN_SAMPLE_AUDIT_IDS = new Set(['sample-klerksdorp-2026', 'sample-klerksdorp-2025']);
+
+export function isKnownSampleAuditId(id: string): boolean {
+  return KNOWN_SAMPLE_AUDIT_IDS.has(id) || id.startsWith('sample-');
+}
+
+async function isSampleAuditRef(auditId?: string): Promise<boolean> {
+  if (!auditId) return false;
+  if (isKnownSampleAuditId(auditId)) return true;
+  const audit = await db.audits.get(auditId);
+  return Boolean(audit?.isSample);
+}
+
+async function enqueue(entity: string, entityId: string, auditId?: string): Promise<void> {
   try {
+    const refId = auditId ?? (entity === 'audits' || entity === 'qr_reviews' ? entityId : undefined);
+    if (isKnownSampleAuditId(entityId) || (refId && (await isSampleAuditRef(refId)))) {
+      return;
+    }
     await db.syncQueue.put({
       id: `${entity}:${entityId}`,
       entity,
@@ -260,7 +277,7 @@ async function writeLog(
     name: actor.name,
   };
   await db.auditLogs.put(entry);
-  await enqueue('audit_logs', entry.id);
+  await enqueue('audit_logs', entry.id, auditId);
 }
 
 async function refreshFollowUp(audit: AuditMeta): Promise<void> {
@@ -283,7 +300,7 @@ async function refreshFollowUp(audit: AuditMeta): Promise<void> {
   const next = recalculateFollowUpSchedule(normalizeFollowUp(existing), percent);
   next.centreName = audit.centreName;
   await db.followUps.put(next);
-  await enqueue('follow_ups', next.id);
+  await enqueue('follow_ups', next.id, audit.id);
 }
 
 export async function ensureAuditModules(audit: AuditMeta): Promise<void> {
@@ -352,7 +369,7 @@ export class IndexedDbAuditRepository implements AuditRepository {
     }
     await db.audits.put(next);
     await ensureAuditModules(next);
-    await enqueue('audits', next.id);
+    if (!next.isSample) await enqueue('audits', next.id, next.id);
     if (!existing) {
       await writeLog(next.id, 'created', `Audit created for ${next.centreName}.`);
     } else if (existing.status !== next.status) {
@@ -393,8 +410,8 @@ export class IndexedDbAuditRepository implements AuditRepository {
         await db.followUps.where('auditId').equals(id).delete();
       },
     );
-    await enqueue('audits', id);
-    await writeLog(id, 'deleted', 'Draft audit deleted from this device.');
+    if (!audit?.isSample) await enqueue('audits', id, id);
+    if (!audit?.isSample) await writeLog(id, 'deleted', 'Draft audit deleted from this device.');
   }
 
   async archiveAudit(id: string, archived = true): Promise<void> {
@@ -406,8 +423,8 @@ export class IndexedDbAuditRepository implements AuditRepository {
       updatedAt: nowIso(),
     });
     await db.audits.put(next);
-    await enqueue('audits', id);
-    await writeLog(id, archived ? 'archived' : 'unarchived', archived ? 'Audit archived.' : 'Audit restored from the archive.');
+    if (!audit.isSample) await enqueue('audits', id, id);
+    if (!audit.isSample) await writeLog(id, archived ? 'archived' : 'unarchived', archived ? 'Audit archived.' : 'Audit restored from the archive.');
   }
 
   async getBundle(id: string): Promise<AuditBundle | null> {
@@ -449,7 +466,7 @@ export class IndexedDbAuditRepository implements AuditRepository {
       updatedByName: actor.name,
     });
     await db.responses.put(next);
-    await enqueue('audit_responses', next.id);
+    await enqueue('audit_responses', next.id, next.auditId);
     const audit = await this.getAudit(next.auditId);
     if (audit) {
       const status = audit.status === 'Draft' ? 'In Progress' : audit.status;
@@ -473,7 +490,7 @@ export class IndexedDbAuditRepository implements AuditRepository {
     );
     await db.responses.bulkPut(next);
     for (const response of next) {
-      await enqueue('audit_responses', response.id);
+      await enqueue('audit_responses', response.id, response.auditId);
       await writeLog(response.auditId, 'item-edit', `Item ${response.itemNumber} updated.`);
     }
   }
@@ -496,7 +513,7 @@ export class IndexedDbAuditRepository implements AuditRepository {
     });
     const stored = await photoToStored(next);
     await db.photos.put(stored as unknown as PhotoRecord);
-    await enqueue('audit_photos', next.id);
+    await enqueue('audit_photos', next.id, next.auditId);
     await writeLog(next.auditId, 'photo', `Photo ${next.filename} saved for item ${next.itemNumber}.`);
   }
 
@@ -545,7 +562,7 @@ export class IndexedDbAuditRepository implements AuditRepository {
       },
     );
     await ensureAuditModules(audit);
-    await enqueue('audits', audit.id);
+    if (!audit.isSample) await enqueue('audits', audit.id, audit.id);
   }
 
   async listDocumentationItems(auditId: string): Promise<DocumentationItem[]> {
@@ -556,7 +573,7 @@ export class IndexedDbAuditRepository implements AuditRepository {
   async saveDocumentationItem(item: DocumentationItem): Promise<void> {
     await assertWritable(item.auditId);
     await db.documentationItems.put(item);
-    await enqueue('documentation_items', item.id);
+    await enqueue('documentation_items', item.id, item.auditId);
   }
 
   async deleteDocumentationItem(id: string): Promise<void> {
@@ -576,7 +593,7 @@ export class IndexedDbAuditRepository implements AuditRepository {
     await assertWritable(attachment.auditId);
     const stored = await attachmentToStored(attachment);
     await db.docAttachments.put(stored as unknown as DocAttachment);
-    await enqueue('doc_attachments', attachment.id);
+    await enqueue('doc_attachments', attachment.id, attachment.auditId);
   }
 
   async deleteDocAttachment(id: string): Promise<void> {
@@ -593,7 +610,7 @@ export class IndexedDbAuditRepository implements AuditRepository {
   async saveQrReview(review: QrReview): Promise<void> {
     await assertWritable(review.auditId);
     await db.qrReviews.put(review);
-    await enqueue('qr_reviews', review.auditId);
+    await enqueue('qr_reviews', review.auditId, review.auditId);
   }
 
   async getFollowUp(auditId: string): Promise<FollowUpRecord | null> {
@@ -608,7 +625,7 @@ export class IndexedDbAuditRepository implements AuditRepository {
 
   async saveFollowUp(followUp: FollowUpRecord): Promise<void> {
     await db.followUps.put(normalizeFollowUp(followUp));
-    await enqueue('follow_ups', followUp.id);
+    await enqueue('follow_ups', followUp.id, followUp.auditId);
   }
 
   async listSyncQueue(): Promise<SyncQueueItem[]> {
@@ -617,6 +634,43 @@ export class IndexedDbAuditRepository implements AuditRepository {
 
   async clearSyncQueue(ids: string[]): Promise<void> {
     if (ids.length) await db.syncQueue.bulkDelete(ids);
+  }
+
+  async purgeSampleSyncQueue(): Promise<void> {
+    try {
+      const queue = await db.syncQueue.toArray();
+      if (!queue.length) return;
+      const audits = await db.audits.toArray();
+      const sampleIds = new Set<string>(KNOWN_SAMPLE_AUDIT_IDS);
+      for (const a of audits) {
+        if (a.isSample || isKnownSampleAuditId(a.id)) sampleIds.add(a.id);
+      }
+      const sampleChildIds = new Set<string>();
+      for (const sid of sampleIds) {
+        const [resps, photos, docs, atts, fups, logs] = await Promise.all([
+          db.responses.where('auditId').equals(sid).primaryKeys(),
+          db.photos.where('auditId').equals(sid).primaryKeys(),
+          db.documentationItems.where('auditId').equals(sid).primaryKeys(),
+          db.docAttachments.where('auditId').equals(sid).primaryKeys(),
+          db.followUps.where('auditId').equals(sid).primaryKeys(),
+          db.auditLogs.where('auditId').equals(sid).primaryKeys(),
+        ]);
+        for (const id of [...resps, ...photos, ...docs, ...atts, ...fups, ...logs]) {
+          sampleChildIds.add(String(id));
+        }
+      }
+      const toRemove = queue
+        .filter(
+          (item) =>
+            sampleIds.has(item.entityId) ||
+            sampleChildIds.has(item.entityId) ||
+            isKnownSampleAuditId(item.entityId),
+        )
+        .map((item) => item.id);
+      if (toRemove.length) await db.syncQueue.bulkDelete(toRemove);
+    } catch {
+      // Ignore cleanup errors so local usage is never interrupted.
+    }
   }
 
   async listAuditLogs(auditId?: string): Promise<AuditLogEntry[]> {
@@ -628,7 +682,7 @@ export class IndexedDbAuditRepository implements AuditRepository {
 
   async appendAuditLog(entry: AuditLogEntry): Promise<void> {
     await db.auditLogs.put(entry);
-    await enqueue('audit_logs', entry.id);
+    await enqueue('audit_logs', entry.id, entry.auditId);
   }
 
   async listIssueReports(): Promise<IssueReport[]> {

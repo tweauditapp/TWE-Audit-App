@@ -35,7 +35,7 @@ export function AuthModal({ open, onClose }: { open: boolean; onClose: () => voi
               Accounts are invite-only. A TWE admin creates each auditor in Supabase. There is no public sign-up.
             </p>
           </div>
-          <button type="button" onClick={onClose} className="min-h-11 rounded-lg border border-line px-3 text-sm font-semibold">
+          <button type="button" onClick={onClose} className="min-h-11 shrink-0 whitespace-nowrap rounded-lg border border-line px-3.5 text-sm font-semibold">
             Close
           </button>
         </div>

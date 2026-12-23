@@ -7,6 +7,7 @@ import { GuidedSteps } from '../components/GuidedSteps';
 import { SopCue, StepFooter } from '../components/StepFlow';
 import { LockBanner } from '../components/LockBanner';
 import { ScoreCard } from '../components/ScoreCard';
+import { SiteCheckInBadge } from '../components/SiteCheckInCard';
 import { TrendCharts } from '../components/TrendCharts';
 import { CHECKLIST_SECTIONS, ITEM_BY_NUMBER, type SectionId } from '../data/checklist';
 import { guidedStepState } from '../lib/auditProgress';
@@ -174,6 +175,7 @@ export function ReviewExport() {
       <SopCue step="review" />
       <LockBanner audit={bundle.audit} onUnlocked={() => void load()} />
       <ScoreCard score={score} />
+      <SiteCheckInBadge checkIn={bundle.audit.siteCheckIn} />
 
       <section className="mt-4 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-line">
         <h2 className="font-semibold text-navy">Executive summary details</h2>

@@ -7,6 +7,7 @@ import { SopCue, StepFooter } from '../components/StepFlow';
 import { LockBanner } from '../components/LockBanner';
 import { PriorRedFlags } from '../components/PriorRedFlags';
 import { ScoreCard } from '../components/ScoreCard';
+import { SiteCheckInBadge } from '../components/SiteCheckInCard';
 import { TrendCharts } from '../components/TrendCharts';
 import { CHECKLIST_SECTIONS } from '../data/checklist';
 import { guidedStepState } from '../lib/auditProgress';
@@ -66,6 +67,7 @@ export function AuditOverview() {
         </p>
       ) : null}
       <ScoreCard score={score} />
+      <SiteCheckInBadge checkIn={audit.siteCheckIn} />
 
       <PriorRedFlags auditId={audit.id} priorFlags={priorFlags} />
 

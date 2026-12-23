@@ -181,7 +181,7 @@ export function SectionChecklist() {
           itemNumber,
           filename: photoFilename(itemNumber, sequence, section.id),
           caption: '',
-          mimeType: 'image/jpeg',
+          mimeType: blob.type || file.type || 'image/jpeg',
           blob,
           createdAt: nowIso(),
           createdByUserId: '',
@@ -327,15 +327,15 @@ export function SectionChecklist() {
               id={`item-${itemNumber}`}
               key={itemNumber}
               style={{ scrollMarginTop: '13rem' }}
-              className={`rounded-2xl bg-white p-4 shadow-sm ring-1 ${
+              className={`min-w-0 overflow-hidden rounded-2xl bg-white p-3.5 shadow-sm ring-1 sm:p-4 ${
                 answered ? 'border-l-4 border-l-risk-l ring-line' : 'bg-slate-bg/40 ring-line'
               } ${prior ? 'ring-maroon' : ''}`}
             >
-              <div className="flex items-start gap-3">
+              <div className="flex min-w-0 items-start gap-3">
                 <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-navy text-sm font-bold text-white">
                   {answered ? '✓' : item.number}
                 </span>
-                <div>
+                <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap gap-2">
                     {prior ? (
                       <span className="rounded-full bg-maroon px-2 py-0.5 text-xs font-semibold text-white">
@@ -435,7 +435,7 @@ export function SectionChecklist() {
                         type="button"
                         disabled={locked}
                         onClick={() => void patchResponse(itemNumber, { penalty: penalty as Penalty })}
-                        className={`min-h-11 rounded-xl px-3 text-sm font-semibold ${penaltyTone(penalty, selected)}`}
+                        className={`min-h-11 min-w-0 whitespace-normal break-words rounded-xl px-2 py-2 text-xs font-semibold leading-snug sm:px-3 sm:text-sm ${penaltyTone(penalty, selected)}`}
                       >
                         {penalty}
                       </button>
@@ -514,7 +514,7 @@ export function SectionChecklist() {
                       type="button"
                       disabled={locked}
                       onClick={() => void patchResponse(itemNumber, { recommendation: preset })}
-                      className="rounded-xl border border-line bg-slate-bg px-3 py-2 text-left text-xs font-medium"
+                      className="max-w-full whitespace-normal break-words rounded-xl border border-line bg-slate-bg px-3 py-2 text-left text-xs font-medium"
                     >
                       {preset}
                     </button>

@@ -92,6 +92,9 @@ export function scoreAudit(
     photosByItem.set(photo.itemNumber, (photosByItem.get(photo.itemNumber) ?? 0) + 1);
   }
 
+  let provisionalEarned = 0;
+  let provisionalMax = 0;
+
   const sections: SectionScore[] = CHECKLIST_SECTIONS.map((section) => {
     let autoDeduction = 0;
     let itemsCompleted = 0;
@@ -99,7 +102,15 @@ export function scoreAudit(
     let photoCount = 0;
     for (const itemNumber of section.itemNumbers) {
       const response = byItem.get(itemNumber);
-      if (isItemAnswered(response)) itemsCompleted += 1;
+      if (isItemAnswered(response)) {
+        itemsCompleted += 1;
+        if (response && response.penalty !== 'N/A') {
+          const itemPossible = 2 * section.weight;
+          const itemDeducted = penaltyDeduction(response.penalty) * section.weight;
+          provisionalMax += itemPossible;
+          provisionalEarned += Math.max(0, itemPossible - itemDeducted);
+        }
+      }
       if (isFlagged(response)) flaggedCount += 1;
       photoCount += photosByItem.get(itemNumber) ?? 0;
       autoDeduction += penaltyDeduction(response?.penalty ?? '');
@@ -128,8 +139,7 @@ export function scoreAudit(
     };
   });
 
-  const overall = sections.reduce((sum, section) => sum + section.weightedScore, 0);
-  const percent = Math.round((overall / MAX_OVERALL_SCORE) * 1000) / 10;
+  const finalOverall = sections.reduce((sum, section) => sum + section.weightedScore, 0);
   const unanswered = CHECKLIST_ITEMS.filter(
     (item) => !isItemAnswered(byItem.get(item.number)),
   ).map((item) => item.number);
@@ -137,13 +147,29 @@ export function scoreAudit(
   const scoreState: ScoreState =
     itemsCompleted === 0 ? 'unscored' : itemsCompleted < CHECKLIST_ITEMS.length ? 'provisional' : 'final';
 
+  const overall = scoreState === 'provisional' ? provisionalEarned : finalOverall;
+  const max = scoreState === 'provisional' ? provisionalMax : MAX_OVERALL_SCORE;
+  const percent =
+    scoreState === 'unscored'
+      ? 0
+      : max > 0
+        ? Math.round((overall / max) * 1000) / 10
+        : 100;
+
+  const followUpLabel =
+    scoreState === 'unscored'
+      ? 'Score available after the first item is reviewed'
+      : scoreState === 'provisional'
+        ? 'Final cadence calculated once all 68 items are reviewed'
+        : followUpCadence(percent);
+
   return {
     sections,
     overall,
-    max: MAX_OVERALL_SCORE,
+    max,
     percent,
     passed: scoreState === 'final' && percent >= ACCREDITATION_PASS_MARK,
-    followUpLabel: scoreState === 'unscored' ? 'Score available after the first item is reviewed' : followUpCadence(percent),
+    followUpLabel,
     itemsCompleted,
     itemsTotal: CHECKLIST_ITEMS.length,
     unanswered,
@@ -155,7 +181,10 @@ export function scoreAudit(
 export function scoreHeadline(score: AuditScore): string {
   if (score.scoreState === 'unscored') return 'Not yet scored';
   if (score.scoreState === 'provisional') {
-    return `Provisional: ${score.overall}/${score.max} (${score.percent}%) · ${score.itemsCompleted}/${score.itemsTotal} reviewed`;
+    if (score.max === 0) {
+      return `Provisional: N/A · ${score.itemsCompleted} of ${score.itemsTotal} items reviewed`;
+    }
+    return `Provisional: ${score.overall}/${score.max} (${score.percent}%) · ${score.itemsCompleted} of ${score.itemsTotal} items reviewed`;
   }
   return `${score.overall}/${score.max} (${score.percent}%)`;
 }

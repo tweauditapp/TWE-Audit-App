@@ -13,6 +13,21 @@ export type IssueCategory =
   | 'Photos / Offline'
   | 'Suggestion';
 
+
+export type CheckInStatus = 'verified' | 'outside' | 'unverified_centre' | 'unavailable';
+
+export interface SiteCheckIn {
+  status: CheckInStatus;
+  lat: number | null;
+  lng: number | null;
+  accuracyMeters: number | null;
+  distanceMeters: number | null;
+  allowedRadiusMeters: number | null;
+  checkedInAt: string;
+  reason: string;
+  centrePinConfidence: 'exact' | 'approximate' | 'unverified' | 'custom';
+}
+
 export interface ActorStamp {
   userId: string;
   email: string;
@@ -43,6 +58,7 @@ export interface AuditMeta {
   updatedByEmail: string;
   createdByName: string;
   updatedByName: string;
+  siteCheckIn?: SiteCheckIn | null;
 }
 
 export interface ItemResponse {

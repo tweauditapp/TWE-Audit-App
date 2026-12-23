@@ -108,7 +108,7 @@ export function ReportIssueModal({
               The app captures the current screen, centre and device details for you.
             </p>
           </div>
-          <button type="button" onClick={onClose} className="min-h-11 rounded-lg border border-line px-3 text-sm font-semibold">
+          <button type="button" onClick={onClose} className="min-h-11 shrink-0 whitespace-nowrap rounded-lg border border-line px-3.5 text-sm font-semibold">
             Close
           </button>
         </div>

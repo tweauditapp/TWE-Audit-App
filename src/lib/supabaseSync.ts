@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
 import { TWE_CENTRES } from '../data/centres';
-import { auditRepository } from '../storage/indexedDbRepository';
+import { auditRepository, isKnownSampleAuditId } from '../storage/indexedDbRepository';
 import type { AuditBundle, CachedIdentity, UserRole } from '../types';
 import {
   cacheIdentity,
@@ -194,13 +194,13 @@ async function currentSnapshot(): Promise<SyncSnapshot> {
     statusText = `Sync Error: ${lastError}`;
   } else if (!navigator.onLine) {
     status = 'Offline (Saved locally)';
-    statusText = `Offline (Saved locally — ${queued} pending)`;
+    statusText = `Offline (Saved locally, ${queued} pending)`;
   } else if (!lastSyncedAt) {
     status = 'Sign in to sync';
     statusText = signedIn ? 'Signed in. Sync has not completed yet.' : 'Sign in to sync';
   } else if (queued > 0) {
     status = 'Offline (Saved locally)';
-    statusText = `Offline (Saved locally — ${queued} pending)`;
+    statusText = `Offline (Saved locally, ${queued} pending)`;
   } else {
     status = 'Synced';
     statusText = `Synced ✓ ${formatSyncTime(lastSyncedAt)}`;
@@ -259,10 +259,70 @@ function auditRow(bundle: AuditBundle) {
   };
 }
 
-async function pushBundle(supabase: SupabaseClient, bundle: AuditBundle): Promise<void> {
-  const { error: auditError } = await supabase.from('audits').upsert(auditRow(bundle));
+function isSampleAudit(audit: { id: string; isSample?: boolean }): boolean {
+  return Boolean(audit.isSample) || isKnownSampleAuditId(audit.id);
+}
+
+async function pushBundle(
+  supabase: SupabaseClient,
+  bundle: AuditBundle,
+  identity: CachedIdentity,
+): Promise<void> {
+  if (isSampleAudit(bundle.audit)) return;
+
+  const locallyLocked =
+    Boolean(bundle.audit.lockedAt) ||
+    bundle.audit.status === 'Completed' ||
+    bundle.audit.status === 'Exported';
+
+  const { data: remoteAudit, error: checkError } = await supabase
+    .from('audits')
+    .select('id, status, locked_at')
+    .eq('id', bundle.audit.id)
+    .maybeSingle();
+  if (checkError) throw checkError;
+
+  const remotelyLocked = Boolean(
+    remoteAudit &&
+      (remoteAudit.locked_at !== null ||
+        remoteAudit.status === 'Completed' ||
+        remoteAudit.status === 'Exported'),
+  );
+
+  // If the audit is already locked on Supabase and the current user is not an admin,
+  // RLS prevents rewriting locked audit rows or child records. Only sync follow-up schedule updates.
+  if (remotelyLocked && identity.role !== 'admin') {
+    if (bundle.followUp) {
+      const { error } = await supabase.from('follow_ups').upsert({
+        id: bundle.followUp.id,
+        audit_id: bundle.followUp.auditId,
+        centre_name: bundle.followUp.centreName,
+        action_plan_due_date: bundle.followUp.actionPlanDueDate,
+        action_plan_status: bundle.followUp.actionPlanStatus,
+        meetings: bundle.followUp.meetings,
+        updated_at: bundle.followUp.updatedAt,
+      });
+      if (error) throw error;
+    }
+    return;
+  }
+
+  // Step 1: Upsert the audit row unlocked ('In Progress') first if we are syncing a locally
+  // completed/exported audit, so audit_is_locked(audit_id) stays false while child rows upload.
+  const shouldStageUnlock = locallyLocked && !remotelyLocked;
+  const initialRow = shouldStageUnlock
+    ? {
+        ...auditRow(bundle),
+        status: 'In Progress' as const,
+        locked_at: null,
+        locked_by: null,
+      }
+    : auditRow(bundle);
+
+  const { error: auditError } = await supabase.from('audits').upsert(initialRow);
   if (auditError) throw auditError;
 
+  // Step 2: Upsert all child records while the audit row is unlocked.
   if (bundle.responses.length) {
     const { error } = await supabase.from('audit_responses').upsert(
       bundle.responses.map((response) => ({
@@ -372,10 +432,33 @@ async function pushBundle(supabase: SupabaseClient, bundle: AuditBundle): Promis
       await auditRepository.markAttachmentSynced(attachment.id, new Date().toISOString());
     }
   }
+
+  // Step 3: Now that all responses, docs, QR reviews, photos, and attachments are uploaded,
+  // lock/finalise the audit row on Supabase.
+  if (shouldStageUnlock) {
+    const { error: lockError } = await supabase
+      .from('audits')
+      .update({
+        status: bundle.audit.status,
+        locked_at: bundle.audit.lockedAt || null,
+        locked_by: bundle.audit.lockedBy || null,
+        updated_at: bundle.audit.updatedAt,
+        updated_by_user_id: bundle.audit.updatedByUserId || null,
+        updated_by_email: bundle.audit.updatedByEmail,
+        updated_by_name: bundle.audit.updatedByName,
+      })
+      .eq('id', bundle.audit.id);
+    if (lockError) throw lockError;
+  }
 }
 
-async function pushLogsAndIssues(supabase: SupabaseClient): Promise<void> {
-  const logs = await auditRepository.listAuditLogs();
+async function pushLogsAndIssues(
+  supabase: SupabaseClient,
+  sampleAuditIds: Set<string>,
+): Promise<void> {
+  const logs = (await auditRepository.listAuditLogs()).filter(
+    (entry) => !sampleAuditIds.has(entry.auditId) && !isKnownSampleAuditId(entry.auditId),
+  );
   if (logs.length) {
     const { error } = await supabase.from('audit_logs').upsert(
       logs.map((entry) => ({
@@ -434,7 +517,7 @@ async function pushLogsAndIssues(supabase: SupabaseClient): Promise<void> {
 async function pushDeletions(supabase: SupabaseClient): Promise<void> {
   const queue = await auditRepository.listSyncQueue();
   const deletedAuditIds = queue
-    .filter((item) => item.entity === 'audits')
+    .filter((item) => item.entity === 'audits' && !isKnownSampleAuditId(item.entityId))
     .map((item) => item.entityId);
   for (const auditId of deletedAuditIds) {
     const local = await auditRepository.getAudit(auditId);
@@ -445,6 +528,7 @@ async function pushDeletions(supabase: SupabaseClient): Promise<void> {
 }
 
 export async function syncNow(): Promise<SyncSnapshot> {
+  await auditRepository.purgeSampleSyncQueue();
   const supabase = getSupabaseClient();
   if (!supabase) {
     lastError = '';
@@ -475,11 +559,15 @@ export async function syncNow(): Promise<SyncSnapshot> {
     await pushDeletions(supabase);
 
     const audits = await auditRepository.listAudits();
-    for (const audit of audits) {
+    const sampleAuditIds = new Set(
+      audits.filter((audit) => isSampleAudit(audit)).map((audit) => audit.id),
+    );
+    const realAudits = audits.filter((audit) => !isSampleAudit(audit));
+    for (const audit of realAudits) {
       const bundle = await auditRepository.getBundle(audit.id);
-      if (bundle) await pushBundle(supabase, bundle);
+      if (bundle) await pushBundle(supabase, bundle, identity);
     }
-    await pushLogsAndIssues(supabase);
+    await pushLogsAndIssues(supabase, sampleAuditIds);
     const queue = await auditRepository.listSyncQueue();
     await auditRepository.clearSyncQueue(queue.map((item) => item.id));
     localStorage.setItem(LAST_SYNC_KEY, new Date().toISOString());
@@ -493,6 +581,7 @@ export async function syncNow(): Promise<SyncSnapshot> {
 }
 
 export function startBackgroundSync(): void {
+  void auditRepository.purgeSampleSyncQueue();
   if (!authReady) {
     authReady = restoreAuthSession().then(() => undefined);
   }
