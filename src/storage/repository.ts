@@ -1,9 +1,11 @@
 import type {
   AuditBundle,
+  AuditLogEntry,
   AuditMeta,
   DocAttachment,
   DocumentationItem,
   FollowUpRecord,
+  IssueReport,
   ItemResponse,
   PhotoRecord,
   QrReview,
@@ -11,7 +13,7 @@ import type {
 } from '../types';
 
 /**
- * Persistence boundary for audits. v1 uses IndexedDB.
+ * Persistence boundary for audits. v2 uses IndexedDB.
  * Cloud sync sits beside this interface and never replaces local storage.
  */
 export interface AuditRepository {
@@ -19,6 +21,7 @@ export interface AuditRepository {
   getAudit(id: string): Promise<AuditMeta | null>;
   saveAudit(audit: AuditMeta): Promise<void>;
   deleteAudit(id: string): Promise<void>;
+  archiveAudit(id: string, archived?: boolean): Promise<void>;
   getBundle(id: string): Promise<AuditBundle | null>;
   listResponses(auditId: string): Promise<ItemResponse[]>;
   saveResponse(response: ItemResponse): Promise<void>;
@@ -40,4 +43,11 @@ export interface AuditRepository {
   saveFollowUp(followUp: FollowUpRecord): Promise<void>;
   listSyncQueue(): Promise<SyncQueueItem[]>;
   clearSyncQueue(ids: string[]): Promise<void>;
+  listAuditLogs(auditId?: string): Promise<AuditLogEntry[]>;
+  appendAuditLog(entry: AuditLogEntry): Promise<void>;
+  listIssueReports(): Promise<IssueReport[]>;
+  saveIssueReport(report: IssueReport): Promise<void>;
+  markPhotoSynced(id: string, syncedAt: string): Promise<void>;
+  markAttachmentSynced(id: string, syncedAt: string): Promise<void>;
+  markIssueSynced(id: string, syncedAt: string): Promise<void>;
 }

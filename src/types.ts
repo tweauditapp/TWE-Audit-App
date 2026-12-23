@@ -1,10 +1,23 @@
 import type { Penalty, RiskControl, SectionId } from './data/checklist';
 
-export type AuditStatus = 'Draft' | 'Completed' | 'Exported';
+export type AuditStatus = 'Draft' | 'In Progress' | 'Completed' | 'Exported';
 export type AuditType = 'Annual' | 'Out-of-Cycle' | 'Follow-Up';
 export type ActionPlanStatus = 'Pending' | 'Received' | 'Overdue';
-export type MeetingStatus = 'Scheduled' | 'Completed' | 'Overdue';
+export type MeetingStatus = 'Scheduled' | 'Completed' | 'Rescheduled' | 'Overdue';
 export type DocumentationCategory = 'calibration' | 'qualification' | 'sop' | 'other';
+export type UserRole = 'admin' | 'auditor';
+export type IssueCategory =
+  | 'Bug / Broken button'
+  | 'Scoring / Formula'
+  | 'Export (Excel/Word)'
+  | 'Photos / Offline'
+  | 'Suggestion';
+
+export interface ActorStamp {
+  userId: string;
+  email: string;
+  name: string;
+}
 
 export interface AuditMeta {
   id: string;
@@ -21,6 +34,15 @@ export interface AuditMeta {
   updatedAt: string;
   sectionDeductionOverrides: Partial<Record<SectionId, number>>;
   signOffNames: string;
+  isArchived: boolean;
+  lockedAt: string;
+  lockedBy: string;
+  createdByUserId: string;
+  updatedByUserId: string;
+  createdByEmail: string;
+  updatedByEmail: string;
+  createdByName: string;
+  updatedByName: string;
 }
 
 export interface ItemResponse {
@@ -32,6 +54,10 @@ export interface ItemResponse {
   details: string;
   recommendation: string;
   updatedAt: string;
+  detailsFromQr: boolean;
+  updatedByUserId: string;
+  updatedByEmail: string;
+  updatedByName: string;
 }
 
 export interface PhotoRecord {
@@ -43,6 +69,10 @@ export interface PhotoRecord {
   mimeType: string;
   blob: Blob;
   createdAt: string;
+  createdByUserId: string;
+  createdByEmail: string;
+  createdByName: string;
+  syncedAt: string;
 }
 
 export interface DocumentationItem {
@@ -65,6 +95,7 @@ export interface DocAttachment {
   mimeType: string;
   blob: Blob;
   createdAt: string;
+  syncedAt: string;
 }
 
 export type QrCategoryId =
@@ -92,6 +123,7 @@ export interface FollowUpMeeting {
   id: string;
   date: string;
   status: MeetingStatus;
+  dateManuallyEdited: boolean;
 }
 
 export interface FollowUpRecord {
@@ -111,6 +143,48 @@ export interface SyncQueueItem {
   updatedAt: string;
 }
 
+export interface AuditLogEntry {
+  id: string;
+  auditId: string;
+  action: string;
+  detail: string;
+  reason: string;
+  createdAt: string;
+  userId: string;
+  email: string;
+  name: string;
+}
+
+export interface IssueReport {
+  id: string;
+  category: IssueCategory;
+  tryingToDo: string;
+  happenedInstead: string;
+  screenshotName: string;
+  screenshotMimeType: string;
+  screenshotBlob: Blob | null;
+  route: string;
+  centreName: string;
+  auditId: string;
+  itemNumber: number | null;
+  online: boolean;
+  appVersion: string;
+  userAgent: string;
+  createdAt: string;
+  createdByUserId: string;
+  createdByEmail: string;
+  createdByName: string;
+  syncedAt: string;
+}
+
+export interface CachedIdentity {
+  userId: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  cachedAt: string;
+}
+
 export interface AuditBundle {
   audit: AuditMeta;
   responses: ItemResponse[];
@@ -125,11 +199,70 @@ export function responseId(auditId: string, itemNumber: number): string {
   return `${auditId}:${itemNumber}`;
 }
 
+export function emptyActor(): ActorStamp {
+  return { userId: '', email: '', name: '' };
+}
+
 export function normalizeAudit(audit: AuditMeta): AuditMeta {
   return {
     ...audit,
     preparedFor: audit.preparedFor ?? '',
     signOffNames: audit.signOffNames ?? 'Tamryn Idsardi, Daleen Schoombee',
     sectionDeductionOverrides: audit.sectionDeductionOverrides ?? {},
+    isArchived: Boolean(audit.isArchived),
+    lockedAt: audit.lockedAt ?? '',
+    lockedBy: audit.lockedBy ?? '',
+    createdByUserId: audit.createdByUserId ?? '',
+    updatedByUserId: audit.updatedByUserId ?? '',
+    createdByEmail: audit.createdByEmail ?? '',
+    updatedByEmail: audit.updatedByEmail ?? '',
+    createdByName: audit.createdByName ?? '',
+    updatedByName: audit.updatedByName ?? '',
   };
+}
+
+export function normalizeResponse(response: ItemResponse): ItemResponse {
+  return {
+    ...response,
+    detailsFromQr: Boolean(response.detailsFromQr),
+    updatedByUserId: response.updatedByUserId ?? '',
+    updatedByEmail: response.updatedByEmail ?? '',
+    updatedByName: response.updatedByName ?? '',
+  };
+}
+
+export function normalizePhoto(photo: PhotoRecord): PhotoRecord {
+  return {
+    ...photo,
+    createdByUserId: photo.createdByUserId ?? '',
+    createdByEmail: photo.createdByEmail ?? '',
+    createdByName: photo.createdByName ?? '',
+    syncedAt: photo.syncedAt ?? '',
+  };
+}
+
+export function normalizeAttachment(attachment: DocAttachment): DocAttachment {
+  return {
+    ...attachment,
+    syncedAt: attachment.syncedAt ?? '',
+  };
+}
+
+export function normalizeFollowUp(followUp: FollowUpRecord): FollowUpRecord {
+  return {
+    ...followUp,
+    meetings: (followUp.meetings ?? []).map((meeting) => ({
+      ...meeting,
+      dateManuallyEdited: Boolean(meeting.dateManuallyEdited),
+      status: meeting.status ?? 'Scheduled',
+    })),
+  };
+}
+
+export function isAuditLocked(audit: AuditMeta): boolean {
+  return Boolean(audit.lockedAt) || audit.status === 'Completed' || audit.status === 'Exported';
+}
+
+export function isAuditDeletable(audit: AuditMeta): boolean {
+  return !isAuditLocked(audit) && (audit.status === 'Draft' || audit.status === 'In Progress');
 }

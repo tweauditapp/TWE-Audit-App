@@ -1,24 +1,35 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AppShell } from '../components/AppShell';
-import { isoToDisplay } from '../lib/dates';
-import { scoreAudit } from '../lib/scoring';
+import { isoToDisplay, yearOf } from '../lib/dates';
+import { getPriorAudit, priorSubstandardMap } from '../lib/history';
+import { scoreAudit, scoreHeadline } from '../lib/scoring';
 import { restoreSampleAudit } from '../lib/seed';
 import { auditRepository } from '../storage/indexedDbRepository';
-import type { AuditMeta, AuditStatus } from '../types';
+import type { AuditMeta, FollowUpRecord } from '../types';
+import { isAuditDeletable, isAuditLocked } from '../types';
+
+type HomeTab = 'active' | 'centre' | 'archive';
 
 interface HomeRow {
   audit: AuditMeta;
   progress: number;
+  itemsCompleted: number;
+  itemsTotal: number;
   overall: number;
   percent: number;
+  scoreState: 'unscored' | 'provisional' | 'final';
+  headline: string;
+  followUp: FollowUpRecord | null;
+  redFlags: number;
 }
 
 export function AuditsHome() {
   const navigate = useNavigate();
   const [rows, setRows] = useState<HomeRow[]>([]);
   const [query, setQuery] = useState('');
-  const [status, setStatus] = useState<'All' | AuditStatus>('All');
+  const [tab, setTab] = useState<HomeTab>('active');
+  const [year, setYear] = useState(String(new Date().getFullYear()));
   const [loading, setLoading] = useState(true);
 
   async function refresh() {
@@ -28,11 +39,18 @@ export function AuditsHome() {
       const bundle = await auditRepository.getBundle(audit.id);
       if (!bundle) continue;
       const score = scoreAudit(bundle.audit, bundle.responses, bundle.photos);
+      const prior = await getPriorAudit(bundle.audit);
       next.push({
         audit,
-        progress: Math.round((score.itemsCompleted / score.itemsTotal) * 100),
+        progress: score.completionPercent,
+        itemsCompleted: score.itemsCompleted,
+        itemsTotal: score.itemsTotal,
         overall: score.overall,
         percent: score.percent,
+        scoreState: score.scoreState,
+        headline: scoreHeadline(score),
+        followUp: bundle.followUp,
+        redFlags: priorSubstandardMap(prior).size,
       });
     }
     setRows(next);
@@ -43,73 +61,78 @@ export function AuditsHome() {
     void refresh();
   }, []);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return rows.filter((row) => {
-      const matchesStatus = status === 'All' || row.audit.status === status;
-      const matchesQuery =
-        !q ||
-        row.audit.centreName.toLowerCase().includes(q) ||
-        row.audit.auditorName.toLowerCase().includes(q) ||
-        row.audit.documentNumber.toLowerCase().includes(q);
-      return matchesStatus && matchesQuery;
-    });
-  }, [rows, query, status]);
+  const years = useMemo(() => {
+    const values = [...new Set(rows.map((row) => yearOf(row.audit.auditDate)).filter(Boolean))];
+    return values.sort().reverse();
+  }, [rows]);
 
-  async function duplicate(id: string) {
-    const bundle = await auditRepository.getBundle(id);
-    if (!bundle) return;
-    const newId = crypto.randomUUID();
-    const stamp = new Date().toISOString();
-    await auditRepository.replaceBundle({
-      audit: {
-        ...bundle.audit,
-        id: newId,
-        centreName: `${bundle.audit.centreName} (copy)`,
-        status: 'Draft',
-        isSample: false,
-        createdAt: stamp,
-        updatedAt: stamp,
-      },
-      responses: bundle.responses.map((response) => ({
-        ...response,
-        id: `${newId}:${response.itemNumber}`,
-        auditId: newId,
-        updatedAt: stamp,
-      })),
-      photos: bundle.photos.map((photo) => ({
-        ...photo,
-        id: crypto.randomUUID(),
-        auditId: newId,
-      })),
-      documentationItems: bundle.documentationItems.map((item) => ({
-        ...item,
-        id: `${newId}:${item.id.split(':').slice(1).join(':') || item.id}`,
-        auditId: newId,
-        updatedAt: stamp,
-      })),
-      docAttachments: [],
-      qrReview: bundle.qrReview
-        ? { ...bundle.qrReview, auditId: newId, updatedAt: stamp }
-        : null,
-      followUp: bundle.followUp
-        ? {
-            ...bundle.followUp,
-            id: `followup-${newId}`,
-            auditId: newId,
-            centreName: `${bundle.audit.centreName} (copy)`,
-            updatedAt: stamp,
-          }
-        : null,
-    });
+  const matchesQuery = (row: HomeRow) => {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      row.audit.centreName.toLowerCase().includes(q) ||
+      row.audit.auditorName.toLowerCase().includes(q) ||
+      row.audit.documentNumber.toLowerCase().includes(q)
+    );
+  };
+
+  const inProgress = rows.filter(
+    (row) =>
+      matchesQuery(row) &&
+      !row.audit.isArchived &&
+      (row.audit.status === 'Draft' || row.audit.status === 'In Progress'),
+  );
+  const completedThisYear = rows.filter(
+    (row) =>
+      matchesQuery(row) &&
+      !row.audit.isArchived &&
+      (row.audit.status === 'Completed' || row.audit.status === 'Exported') &&
+      yearOf(row.audit.auditDate) === year,
+  );
+  const archived = rows.filter(
+    (row) =>
+      matchesQuery(row) &&
+      (row.audit.isArchived || yearOf(row.audit.auditDate) < String(new Date().getFullYear())),
+  );
+
+  const byCentre = useMemo(() => {
+    const groups = new Map<string, HomeRow[]>();
+    for (const row of rows.filter(matchesQuery)) {
+      const list = groups.get(row.audit.centreName) ?? [];
+      list.push(row);
+      groups.set(row.audit.centreName, list);
+    }
+    return [...groups.entries()]
+      .map(([centre, audits]) => ({
+        centre,
+        audits: audits.sort((a, b) => a.audit.auditDate.localeCompare(b.audit.auditDate)),
+      }))
+      .sort((a, b) => a.centre.localeCompare(b.centre));
+  }, [rows, query]);
+
+  async function remove(row: HomeRow) {
+    if (!isAuditDeletable(row.audit)) {
+      const confirmed = window.confirm('Archive this completed audit? It stays available for history and red flags.');
+      if (!confirmed) return;
+      await auditRepository.archiveAudit(row.audit.id, true);
+    } else {
+      const confirmed = window.confirm('Delete this draft audit and its photos from this device?');
+      if (!confirmed) return;
+      await auditRepository.deleteAudit(row.audit.id);
+    }
     await refresh();
   }
 
-  async function remove(id: string) {
-    const confirmed = window.confirm('Delete this audit and its photos from this device?');
-    if (!confirmed) return;
-    await auditRepository.deleteAudit(id);
-    await refresh();
+  function scorePill(row: HomeRow) {
+    const tone =
+      row.scoreState === 'unscored'
+        ? 'bg-slate-bg text-navy'
+        : row.scoreState === 'provisional'
+          ? 'bg-risk-m/20 text-ink'
+          : row.percent >= 80
+            ? 'bg-risk-l text-white'
+            : 'bg-risk-h text-white';
+    return <span className={`rounded-full px-2 py-1 text-xs font-semibold ${tone}`}>{row.headline}</span>;
   }
 
   return (
@@ -125,6 +148,27 @@ export function AuditsHome() {
         </Link>
       }
     >
+      <div className="mb-4 flex flex-wrap gap-2">
+        {(
+          [
+            ['active', 'Active & This Year'],
+            ['centre', 'By Centre'],
+            ['archive', 'Archive'],
+          ] as Array<[HomeTab, string]>
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTab(id)}
+            className={`min-h-11 rounded-lg px-3 text-sm font-semibold ${
+              tab === id ? 'bg-navy text-white' : 'border border-line bg-white'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       <div className="mb-4 grid gap-3 sm:grid-cols-[1fr_auto]">
         <input
           value={query}
@@ -132,23 +176,24 @@ export function AuditsHome() {
           placeholder="Search centre, auditor or document no."
           className="min-h-12 rounded-xl border border-line bg-white px-4"
         />
-        <select
-          value={status}
-          onChange={(event) => setStatus(event.target.value as 'All' | AuditStatus)}
-          className="min-h-12 rounded-xl border border-line bg-white px-3"
-        >
-          <option>All</option>
-          <option>Draft</option>
-          <option>Completed</option>
-          <option>Exported</option>
-        </select>
+        {tab === 'active' ? (
+          <select
+            value={year}
+            onChange={(event) => setYear(event.target.value)}
+            className="min-h-12 rounded-xl border border-line bg-white px-3"
+          >
+            {(years.length ? years : [year]).map((value) => (
+              <option key={value}>{value}</option>
+            ))}
+          </select>
+        ) : null}
       </div>
 
       {loading ? <p className="text-muted">Loading audits stored on this device...</p> : null}
 
-      {!loading && filtered.length === 0 ? (
+      {!loading && rows.length === 0 ? (
         <div className="rounded-2xl bg-white p-6 text-center shadow-sm ring-1 ring-line">
-          <p className="font-medium">No audits match this filter.</p>
+          <p className="font-medium">No audits stored on this device yet.</p>
           <button
             type="button"
             className="mt-4 min-h-11 rounded-lg bg-navy px-4 text-sm font-semibold text-white"
@@ -161,76 +206,178 @@ export function AuditsHome() {
         </div>
       ) : null}
 
-      <div className="grid gap-3">
-        {filtered.map((row) => (
-          <article
-            key={row.audit.id}
-            className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-line"
-          >
-            <div className="flex items-start justify-between gap-3">
+      {tab === 'active' ? (
+        <div className="grid gap-6">
+          <section>
+            <h2 className="mb-3 text-lg font-semibold text-navy">In Progress</h2>
+            <div className="grid gap-3">
+              {inProgress.length === 0 ? (
+                <p className="rounded-2xl bg-white p-4 text-sm text-muted shadow-sm ring-1 ring-line">
+                  No audits are in progress. Start a new audit when the next centre visit begins.
+                </p>
+              ) : (
+                inProgress.map((row) => (
+                  <article key={row.audit.id} className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-line">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <h3 className="text-lg font-semibold text-navy">{row.audit.centreName}</h3>
+                        <p className="text-sm text-muted">
+                          {isoToDisplay(row.audit.auditDate)} · Doc {row.audit.documentNumber} · {row.itemsCompleted}/
+                          {row.itemsTotal} reviewed
+                        </p>
+                      </div>
+                      {scorePill(row)}
+                    </div>
+                    <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-bg">
+                      <div className="h-full rounded-full bg-teal" style={{ width: `${row.progress}%` }} />
+                    </div>
+                    <p className="mt-2 text-xs text-muted">
+                      Last saved {new Date(row.audit.updatedAt).toLocaleString('en-ZA')}
+                    </p>
+                    <button
+                      type="button"
+                      className="mt-4 min-h-12 w-full rounded-xl bg-teal text-sm font-semibold text-white"
+                      onClick={() => navigate(`/audits/${row.audit.id}`)}
+                    >
+                      Continue Audit
+                    </button>
+                  </article>
+                ))
+              )}
+            </div>
+          </section>
+
+          <section>
+            <h2 className="mb-3 text-lg font-semibold text-navy">Completed ({year})</h2>
+            <div className="grid gap-2">
+              {completedThisYear.map((row) => (
+                <article
+                  key={row.audit.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-3 shadow-sm ring-1 ring-line"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-navy">
+                      {isAuditLocked(row.audit) ? '🔒 ' : ''}
+                      {row.audit.centreName}
+                    </p>
+                    <p className="text-xs text-muted">
+                      {row.audit.documentNumber} · {isoToDisplay(row.audit.auditDate)} ·{' '}
+                      {row.followUp?.actionPlanStatus ?? 'Pending'}
+                    </p>
+                  </div>
+                  {scorePill(row)}
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="min-h-11 rounded-lg bg-navy px-3 text-sm font-semibold text-white"
+                      onClick={() => navigate(`/audits/${row.audit.id}`)}
+                    >
+                      Open
+                    </button>
+                    <button
+                      type="button"
+                      className="min-h-11 rounded-lg border border-line px-3 text-sm font-semibold"
+                      onClick={() => navigate(`/audits/${row.audit.id}/review`)}
+                    >
+                      Export
+                    </button>
+                    <button
+                      type="button"
+                      className="min-h-11 rounded-lg border border-maroon px-3 text-sm font-semibold text-maroon"
+                      onClick={() => void remove(row)}
+                    >
+                      Archive
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      {tab === 'centre' ? (
+        <div className="grid gap-3">
+          {byCentre.map((group) => (
+            <article key={group.centre} className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-line">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <h2 className="text-lg font-semibold text-navy">{group.centre}</h2>
+                <Link
+                  to={`/audits/new?centre=${encodeURIComponent(group.centre)}`}
+                  className="inline-flex min-h-11 items-center rounded-lg bg-teal px-3 text-sm font-semibold text-white"
+                >
+                  New Audit for Centre
+                </Link>
+              </div>
+              <ol className="mt-3 grid gap-2">
+                {group.audits.map((row, index) => {
+                  const previous = group.audits[index - 1];
+                  const delta =
+                    previous && row.scoreState === 'final' && previous.scoreState === 'final'
+                      ? Math.round((row.percent - previous.percent) * 10) / 10
+                      : null;
+                  return (
+                    <li key={row.audit.id} className="rounded-xl bg-slate-bg px-3 py-2 text-sm">
+                      <button
+                        type="button"
+                        className="w-full text-left"
+                        onClick={() => navigate(`/audits/${row.audit.id}`)}
+                      >
+                        <span className="font-semibold">
+                          {yearOf(row.audit.auditDate)} · {isoToDisplay(row.audit.auditDate)}
+                        </span>
+                        <span className="mt-1 block text-muted">
+                          {row.headline}
+                          {delta !== null ? ` · ${delta > 0 ? '+' : ''}${delta} pts` : ''}
+                          {row.redFlags ? ` · ${row.redFlags} red flag${row.redFlags === 1 ? '' : 's'}` : ''}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+            </article>
+          ))}
+        </div>
+      ) : null}
+
+      {tab === 'archive' ? (
+        <div className="grid gap-2">
+          {archived.map((row) => (
+            <article
+              key={row.audit.id}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-3 shadow-sm ring-1 ring-line"
+            >
               <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-lg font-semibold text-navy">{row.audit.centreName}</h2>
-                  {row.audit.isSample ? (
-                    <span className="rounded-full bg-maroon px-2 py-0.5 text-xs font-semibold text-white">
-                      Sample
-                    </span>
-                  ) : null}
-                </div>
-                <p className="mt-1 text-sm text-muted">
-                  {isoToDisplay(row.audit.auditDate)} · {row.audit.auditType} · Doc {row.audit.documentNumber}
+                <p className="font-semibold text-navy">{row.audit.centreName}</p>
+                <p className="text-xs text-muted">
+                  {isoToDisplay(row.audit.auditDate)} · {row.audit.documentNumber} · {row.headline}
                 </p>
               </div>
-              <div className="text-right">
-                <p className="text-lg font-bold text-navy">
-                  {row.overall}/140
-                </p>
-                <p className="text-sm font-semibold">{row.percent}%</p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className="min-h-11 rounded-lg bg-navy px-3 text-sm font-semibold text-white"
+                  onClick={() => navigate(`/audits/${row.audit.id}`)}
+                >
+                  Open
+                </button>
+                {row.audit.isArchived ? (
+                  <button
+                    type="button"
+                    className="min-h-11 rounded-lg border border-line px-3 text-sm font-semibold"
+                    onClick={() => {
+                      void auditRepository.archiveAudit(row.audit.id, false).then(() => refresh());
+                    }}
+                  >
+                    Restore
+                  </button>
+                ) : null}
               </div>
-            </div>
-            <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-bg">
-              <div
-                className="h-full rounded-full bg-teal"
-                style={{ width: `${row.progress}%` }}
-              />
-            </div>
-            <div className="mt-2 flex items-center justify-between text-sm">
-              <span className="font-medium">{row.audit.status}</span>
-              <span className="text-muted">{row.progress}% complete</span>
-            </div>
-            <div className="mt-4 flex flex-wrap gap-2">
-              <button
-                type="button"
-                className="min-h-11 rounded-lg bg-navy px-4 text-sm font-semibold text-white"
-                onClick={() => navigate(`/audits/${row.audit.id}`)}
-              >
-                Open
-              </button>
-              <button
-                type="button"
-                className="min-h-11 rounded-lg border border-line px-4 text-sm font-semibold"
-                onClick={() => navigate(`/audits/${row.audit.id}/setup`)}
-              >
-                Setup
-              </button>
-              <button
-                type="button"
-                className="min-h-11 rounded-lg border border-line px-4 text-sm font-semibold"
-                onClick={() => void duplicate(row.audit.id)}
-              >
-                Duplicate
-              </button>
-              <button
-                type="button"
-                className="min-h-11 rounded-lg border border-maroon px-4 text-sm font-semibold text-maroon"
-                onClick={() => void remove(row.audit.id)}
-              >
-                Delete
-              </button>
-            </div>
-          </article>
-        ))}
-      </div>
+            </article>
+          ))}
+        </div>
+      ) : null}
     </AppShell>
   );
 }

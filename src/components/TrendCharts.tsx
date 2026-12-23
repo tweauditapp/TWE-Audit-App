@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { CHECKLIST_SECTIONS } from '../data/checklist';
 import { drawBarChart, drawLineChart, SECTION_LINE_COLOURS } from '../lib/charts';
 import type { CentreAuditPoint } from '../lib/history';
@@ -7,11 +7,16 @@ export function TrendCharts({ history }: { history: CentreAuditPoint[] }) {
   const barRef = useRef<HTMLCanvasElement>(null);
   const lineRef = useRef<HTMLCanvasElement>(null);
 
+  const scoredHistory = useMemo(
+    () => history.filter((point) => point.score.scoreState !== 'unscored'),
+    [history],
+  );
+
   useEffect(() => {
-    if (!history.length) return;
+    if (!scoredHistory.length) return;
     const bar = drawBarChart(
       'Overall audit results',
-      history.map((point) => ({
+      scoredHistory.map((point) => ({
         label: point.audit.auditDate.slice(0, 4),
         value: point.score.percent,
       })),
@@ -20,11 +25,11 @@ export function TrendCharts({ history }: { history: CentreAuditPoint[] }) {
     );
     const line = drawLineChart(
       'Section A to I percentage scores',
-      history.map((point) => point.audit.auditDate.slice(0, 4)),
+      scoredHistory.map((point) => point.audit.auditDate.slice(0, 4)),
       CHECKLIST_SECTIONS.map((section, index) => ({
         label: section.id,
         colour: SECTION_LINE_COLOURS[index] ?? '#1B2A3A',
-        values: history.map((point) => {
+        values: scoredHistory.map((point) => {
           const sectionScore = point.score.sections.find((entry) => entry.sectionId === section.id);
           if (!sectionScore) return 0;
           return Math.round((sectionScore.weightedScore / sectionScore.maxScore) * 1000) / 10;
@@ -45,10 +50,14 @@ export function TrendCharts({ history }: { history: CentreAuditPoint[] }) {
       lineTarget.height = line.height;
       lineTarget.getContext('2d')?.drawImage(line, 0, 0);
     }
-  }, [history]);
+  }, [scoredHistory]);
 
   if (history.length === 0) {
     return <p className="text-sm text-muted">No earlier audits are on record for this centre yet.</p>;
+  }
+
+  if (scoredHistory.length === 0) {
+    return <p className="text-sm text-muted">Trend charts appear after the first checklist item is reviewed.</p>;
   }
 
   return (

@@ -577,6 +577,15 @@ async function buildSampleBundle(options: {
     updatedAt: stamp,
     sectionDeductionOverrides: {},
     signOffNames: 'Tamryn Idsardi, Daleen Schoombee',
+    isArchived: false,
+    lockedAt: stamp,
+    lockedBy: 'Tamryn Idsardi',
+    createdByUserId: '',
+    updatedByUserId: '',
+    createdByEmail: '',
+    updatedByEmail: '',
+    createdByName: 'Tamryn Idsardi',
+    updatedByName: 'Tamryn Idsardi',
   };
 
   const responses: ItemResponse[] = CHECKLIST_ITEMS.map((item) => {
@@ -592,6 +601,10 @@ async function buildSampleBundle(options: {
         'No limitations noted on the day of the audit. Sample data for demonstration.',
       recommendation: finding?.recommendation ?? 'Practice to continue.',
       updatedAt: stamp,
+      detailsFromQr: false,
+      updatedByUserId: '',
+      updatedByEmail: '',
+      updatedByName: 'Tamryn Idsardi',
     };
   });
 
@@ -626,6 +639,10 @@ async function buildSampleBundle(options: {
           mimeType: 'image/jpeg',
           blob,
           createdAt: stamp,
+          createdByUserId: '',
+          createdByEmail: '',
+          createdByName: 'Tamryn Idsardi',
+          syncedAt: '',
         });
       } catch {
         // Sample photos are optional if the demo assets are unavailable.

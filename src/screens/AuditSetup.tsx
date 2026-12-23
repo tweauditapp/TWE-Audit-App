@@ -1,64 +1,118 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell';
+import { AuditStickyHeader } from '../components/AuditStickyHeader';
+import { DateField } from '../components/DateField';
+import { GuidedSteps } from '../components/GuidedSteps';
+import { LockBanner } from '../components/LockBanner';
+import { guidedStepState } from '../lib/auditProgress';
+import { scoreAudit } from '../lib/scoring';
 import { TWE_CENTRES } from '../data/centres';
-import { displayToIso, isoToDisplay, newId, nowIso, todayIsoDate } from '../lib/dates';
+import { nowIso, todayIsoDate, yearOf } from '../lib/dates';
+import {
+  duplicateDocumentNumber,
+  isValidDocumentNumber,
+  suggestDocumentNumber,
+} from '../lib/documentNumber';
+import { currentActor } from '../lib/identity';
 import { auditRepository } from '../storage/indexedDbRepository';
-import type { AuditMeta, AuditType } from '../types';
+import type { AuditBundle, AuditMeta, AuditType } from '../types';
+import { isAuditLocked } from '../types';
 
 const AUDIT_TYPES: AuditType[] = ['Annual', 'Out-of-Cycle', 'Follow-Up'];
 
 export function AuditSetup() {
   const { auditId } = useParams();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const isNew = !auditId || auditId === 'new';
+  const [bundle, setBundle] = useState<AuditBundle | null>(null);
   const [centreName, setCentreName] = useState('');
   const [customCentre, setCustomCentre] = useState(false);
-  const [auditDate, setAuditDate] = useState(isoToDisplay(todayIsoDate()));
-  const [documentNumber, setDocumentNumber] = useState('01/2027');
+  const [auditDate, setAuditDate] = useState(todayIsoDate());
+  const [documentNumber, setDocumentNumber] = useState('');
+  const [documentTouched, setDocumentTouched] = useState(false);
   const [auditorName, setAuditorName] = useState('');
   const [personnelPresent, setPersonnelPresent] = useState('');
   const [preparedFor, setPreparedFor] = useState('');
   const [auditType, setAuditType] = useState<AuditType>('Annual');
   const [error, setError] = useState('');
+  const [warning, setWarning] = useState('');
   const [existing, setExisting] = useState<AuditMeta | null>(null);
+  const [audits, setAudits] = useState<AuditMeta[]>([]);
 
   useEffect(() => {
-    if (isNew) return;
-    void auditRepository.getAudit(auditId!).then((audit) => {
-      if (!audit) {
+    void auditRepository.listAudits().then(setAudits);
+    if (isNew) {
+      const actor = currentActor();
+      if (actor.name && actor.name !== 'Local auditor') setAuditorName(actor.name);
+      const preset = searchParams.get('centre')?.trim() ?? '';
+      if (preset) {
+        setCentreName(preset);
+        setCustomCentre(!TWE_CENTRES.includes(preset as (typeof TWE_CENTRES)[number]));
+      }
+      return;
+    }
+    void auditRepository.getBundle(auditId!).then((next) => {
+      const audit = next?.audit ?? null;
+      if (!audit || !next) {
         setError('This audit could not be found on this device.');
         return;
       }
+      setBundle(next);
       setExisting(audit);
       setCentreName(audit.centreName);
       setCustomCentre(!TWE_CENTRES.includes(audit.centreName as (typeof TWE_CENTRES)[number]));
-      setAuditDate(isoToDisplay(audit.auditDate));
+      setAuditDate(audit.auditDate);
       setDocumentNumber(audit.documentNumber);
+      setDocumentTouched(true);
       setAuditorName(audit.auditorName);
       setPersonnelPresent(audit.personnelPresent);
       setPreparedFor(audit.preparedFor);
       setAuditType(audit.auditType);
     });
-  }, [auditId, isNew]);
+  }, [auditId, isNew, searchParams]);
+
+  useEffect(() => {
+    if (!isNew || documentTouched) return;
+    setDocumentNumber(suggestDocumentNumber(audits, yearOf(auditDate) || String(new Date().getFullYear())));
+  }, [audits, auditDate, documentTouched, isNew]);
+
+  useEffect(() => {
+    const duplicate = duplicateDocumentNumber(audits, documentNumber, existing?.id);
+    if (duplicate) {
+      setWarning(`Document number ${documentNumber} is already used by ${duplicate.centreName}. You can still save if this is a deliberate override.`);
+    } else if (documentNumber && !isValidDocumentNumber(documentNumber)) {
+      setWarning('Use the NN/YYYY format, for example 02/2026.');
+    } else {
+      setWarning('');
+    }
+  }, [audits, documentNumber, existing?.id]);
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
-    const iso = displayToIso(auditDate);
+    if (existing && isAuditLocked(existing)) {
+      setError('This audit is locked. Reopen it before changing setup details.');
+      return;
+    }
     if (!centreName.trim()) {
       setError('Enter the RFA Centre name.');
       return;
     }
-    if (!iso) {
-      setError('Enter the audit date as DD/MM/YYYY.');
+    if (!auditDate) {
+      setError('Choose the audit date.');
+      return;
+    }
+    if (!isValidDocumentNumber(documentNumber) && !window.confirm('The document number is not in NN/YYYY format. Save it anyway?')) {
       return;
     }
     const stamp = nowIso();
+    const actor = currentActor();
     const audit: AuditMeta = {
-      id: existing?.id ?? newId(),
+      id: existing?.id ?? crypto.randomUUID(),
       centreName: centreName.trim(),
-      auditDate: iso,
-      documentNumber: documentNumber.trim() || '01/2027',
+      auditDate,
+      documentNumber: documentNumber.trim(),
       auditorName: auditorName.trim(),
       personnelPresent: personnelPresent.trim(),
       preparedFor: preparedFor.trim(),
@@ -69,23 +123,47 @@ export function AuditSetup() {
       updatedAt: stamp,
       sectionDeductionOverrides: existing?.sectionDeductionOverrides ?? {},
       signOffNames: existing?.signOffNames ?? 'Tamryn Idsardi, Daleen Schoombee',
+      isArchived: existing?.isArchived ?? false,
+      lockedAt: existing?.lockedAt ?? '',
+      lockedBy: existing?.lockedBy ?? '',
+      createdByUserId: existing?.createdByUserId ?? actor.userId,
+      updatedByUserId: actor.userId,
+      createdByEmail: existing?.createdByEmail ?? actor.email,
+      updatedByEmail: actor.email,
+      createdByName: existing?.createdByName ?? actor.name,
+      updatedByName: actor.name,
     };
     await auditRepository.saveAudit(audit);
     navigate(`/audits/${audit.id}`);
   }
+
+  const locked = Boolean(existing && isAuditLocked(existing));
 
   return (
     <AppShell
       title={isNew ? 'New audit' : 'Audit setup'}
       subtitle="Centre details for the Excel report header"
       backTo={isNew ? '/' : `/audits/${auditId}`}
+      centreName={centreName}
     >
+      {existing && bundle ? (
+        <>
+          <AuditStickyHeader
+            audit={existing}
+            score={scoreAudit(bundle.audit, bundle.responses, bundle.photos)}
+            backTo={`/audits/${existing.id}`}
+          />
+          <GuidedSteps auditId={existing.id} current="/setup" completed={guidedStepState(bundle)} />
+        </>
+      ) : null}
+      {existing ? <LockBanner audit={existing} onUnlocked={() => window.location.reload()} /> : null}
       <form onSubmit={(event) => void onSubmit(event)} className="grid gap-4 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-line">
         <label className="grid gap-1 text-sm font-medium">
           RFA Centre
           {!customCentre ? (
             <select
               value={centreName}
+              disabled={locked}
               onChange={(event) => {
                 if (event.target.value === '__custom__') {
                   setCustomCentre(true);
@@ -107,6 +185,7 @@ export function AuditSetup() {
           ) : (
             <input
               value={centreName}
+              disabled={locked}
               onChange={(event) => setCentreName(event.target.value)}
               className="min-h-12 rounded-xl border border-line px-3 font-normal"
               placeholder="Enter centre name"
@@ -123,30 +202,27 @@ export function AuditSetup() {
           </button>
         ) : null}
 
-        <label className="grid gap-1 text-sm font-medium">
-          Audit date (DD/MM/YYYY)
-          <input
-            value={auditDate}
-            onChange={(event) => setAuditDate(event.target.value)}
-            inputMode="numeric"
-            placeholder="DD/MM/YYYY"
-            className="min-h-12 rounded-xl border border-line px-3 font-normal"
-          />
-        </label>
+        <DateField label="Audit date" value={auditDate} onChange={setAuditDate} disabled={locked} />
 
         <label className="grid gap-1 text-sm font-medium">
-          Document number
+          Document number (NN/YYYY)
           <input
             value={documentNumber}
-            onChange={(event) => setDocumentNumber(event.target.value)}
+            disabled={locked}
+            onChange={(event) => {
+              setDocumentTouched(true);
+              setDocumentNumber(event.target.value);
+            }}
             className="min-h-12 rounded-xl border border-line px-3 font-normal"
           />
         </label>
+        {warning ? <p className="text-sm font-medium text-maroon">{warning}</p> : null}
 
         <label className="grid gap-1 text-sm font-medium">
           Auditor name
           <input
             value={auditorName}
+            disabled={locked}
             onChange={(event) => setAuditorName(event.target.value)}
             className="min-h-12 rounded-xl border border-line px-3 font-normal"
           />
@@ -156,6 +232,7 @@ export function AuditSetup() {
           Prepared for
           <input
             value={preparedFor}
+            disabled={locked}
             onChange={(event) => setPreparedFor(event.target.value)}
             className="min-h-12 rounded-xl border border-line px-3 font-normal"
           />
@@ -165,6 +242,7 @@ export function AuditSetup() {
           Centre personnel present
           <textarea
             value={personnelPresent}
+            disabled={locked}
             onChange={(event) => setPersonnelPresent(event.target.value)}
             rows={3}
             className="rounded-xl border border-line px-3 py-2 font-normal"
@@ -178,6 +256,7 @@ export function AuditSetup() {
               <button
                 key={type}
                 type="button"
+                disabled={locked}
                 onClick={() => setAuditType(type)}
                 className={`min-h-12 rounded-xl px-2 text-sm font-semibold ${
                   auditType === type ? 'bg-navy text-white' : 'border border-line bg-white'
@@ -193,7 +272,8 @@ export function AuditSetup() {
 
         <button
           type="submit"
-          className="min-h-12 rounded-xl bg-teal text-base font-semibold text-white"
+          disabled={locked}
+          className="min-h-12 rounded-xl bg-teal text-base font-semibold text-white disabled:opacity-50"
         >
           Save and open audit
         </button>

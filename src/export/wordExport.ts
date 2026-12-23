@@ -18,7 +18,7 @@ import {
 import { isoToDisplay } from '../lib/dates';
 import { followUpIntervalMonths } from '../lib/followUp';
 import { listCentreHistory } from '../lib/history';
-import { isFlagged, scoreAudit } from '../lib/scoring';
+import { accreditationLabel, isFlagged, scoreAudit, scoreHeadline } from '../lib/scoring';
 import type { AuditBundle } from '../types';
 
 const NAVY = '1B2A3A';
@@ -60,7 +60,9 @@ function body(text: string, options?: { bold?: boolean; color?: string }): Parag
 
 export async function exportWordSummary(bundle: AuditBundle): Promise<Blob> {
   const score = scoreAudit(bundle.audit, bundle.responses, bundle.photos);
-  const history = await listCentreHistory(bundle.audit.centreName);
+  const history = (await listCentreHistory(bundle.audit.centreName)).filter(
+    (point) => point.score.scoreState !== 'unscored',
+  );
   const logo = await loadLogo();
 
   const barCanvas = drawBarChart(
@@ -136,11 +138,15 @@ export async function exportWordSummary(bundle: AuditBundle): Promise<Blob> {
       { bold: true },
     ),
     body(
-      `This audit scored ${score.overall} / ${score.max} (${score.percent}%). ${
-        score.passed
-          ? 'The Centre meets the 80% accreditation requirement.'
-          : 'The Centre is below the 80% accreditation requirement.'
-      } ${score.followUpLabel}.`,
+      score.scoreState === 'unscored'
+        ? 'This audit is not yet scored. Checklist items still need a risk control and penalty before a compliance score can be reported.'
+        : `This audit scored ${scoreHeadline(score)}. ${
+            score.scoreState === 'provisional'
+              ? 'This is a provisional score because not all 68 items have been reviewed.'
+              : score.passed
+                ? 'The Centre meets the 80% accreditation requirement.'
+                : 'The Centre is below the 80% accreditation requirement.'
+          } ${accreditationLabel(score)}. ${score.followUpLabel}.`,
     ),
     heading('Audit outcome trends'),
     new Paragraph({

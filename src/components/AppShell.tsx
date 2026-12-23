@@ -1,6 +1,9 @@
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useOnline } from '../hooks/useOnline';
+import { readCachedIdentity } from '../lib/identity';
+import { AuthModal } from './AuthModal';
+import { ReportIssueModal } from './ReportIssueModal';
 import { SyncSettings } from './SyncSettings';
 
 interface AppShellProps {
@@ -10,6 +13,8 @@ interface AppShellProps {
   backLabel?: string;
   actions?: ReactNode;
   children: ReactNode;
+  centreName?: string;
+  itemNumber?: number | null;
 }
 
 export function AppShell({
@@ -19,9 +24,14 @@ export function AppShell({
   backLabel = 'Back',
   actions,
   children,
+  centreName,
+  itemNumber,
 }: AppShellProps) {
   const online = useOnline();
+  const identity = readCachedIdentity();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [issueOpen, setIssueOpen] = useState(false);
 
   return (
     <div className="min-h-dvh bg-slate-bg text-ink">
@@ -35,7 +45,7 @@ export function AppShell({
             />
           </Link>
           <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-semibold tracking-wide">{title}</p>
+            <h1 className="truncate text-sm font-semibold tracking-wide">{title}</h1>
             {subtitle ? (
               <p className="truncate text-xs text-white/75">{subtitle}</p>
             ) : null}
@@ -58,12 +68,14 @@ export function AppShell({
                 {backLabel}
               </Link>
             ) : null}
-            <Link
-              to="/"
-              className="inline-flex min-h-11 items-center rounded-lg bg-white/10 px-3 text-sm font-medium"
-            >
-              Audits
-            </Link>
+            {centreName ? null : (
+              <Link
+                to="/"
+                className="inline-flex min-h-11 items-center rounded-lg bg-white/10 px-3 text-sm font-medium"
+              >
+                Home
+              </Link>
+            )}
             <Link
               to="/follow-ups"
               className="inline-flex min-h-11 items-center rounded-lg bg-white/10 px-3 text-sm font-medium"
@@ -77,12 +89,38 @@ export function AppShell({
             >
               Settings / Sync
             </button>
+            <button
+              type="button"
+              onClick={() => setAuthOpen(true)}
+              className="inline-flex min-h-11 items-center rounded-lg bg-white/10 px-3 text-sm font-medium"
+            >
+              {identity ? (identity.role === 'admin' ? 'Admin account' : identity.name) : 'Sign in'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setIssueOpen(true)}
+              className="inline-flex min-h-11 items-center rounded-lg bg-white/10 px-3 text-sm font-medium"
+            >
+              Report an Issue
+            </button>
           </div>
           <div className="flex flex-wrap justify-end gap-2">{actions}</div>
         </div>
       </header>
       <main className="mx-auto max-w-5xl px-4 py-4">{children}</main>
+      <footer className="no-print mx-auto max-w-5xl px-4 pb-6 text-center text-xs text-muted">
+        <button type="button" className="font-semibold text-teal" onClick={() => setIssueOpen(true)}>
+          Report an Issue
+        </button>
+      </footer>
       <SyncSettings open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <AuthModal open={authOpen} onClose={() => setAuthOpen(false)} />
+      <ReportIssueModal
+        open={issueOpen}
+        onClose={() => setIssueOpen(false)}
+        centreName={centreName}
+        itemNumber={itemNumber}
+      />
     </div>
   );
 }

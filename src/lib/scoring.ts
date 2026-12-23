@@ -9,6 +9,8 @@ import {
 } from '../data/checklist';
 import type { AuditMeta, ItemResponse, PhotoRecord } from '../types';
 
+export type ScoreState = 'unscored' | 'provisional' | 'final';
+
 export interface SectionScore {
   sectionId: SectionId;
   name: string;
@@ -35,6 +37,8 @@ export interface AuditScore {
   itemsCompleted: number;
   itemsTotal: number;
   unanswered: number[];
+  completionPercent: number;
+  scoreState: ScoreState;
 }
 
 export function penaltyDeduction(penalty: Penalty | ''): number {
@@ -129,24 +133,50 @@ export function scoreAudit(
   const unanswered = CHECKLIST_ITEMS.filter(
     (item) => !isItemAnswered(byItem.get(item.number)),
   ).map((item) => item.number);
+  const itemsCompleted = CHECKLIST_ITEMS.length - unanswered.length;
+  const scoreState: ScoreState =
+    itemsCompleted === 0 ? 'unscored' : itemsCompleted < CHECKLIST_ITEMS.length ? 'provisional' : 'final';
 
   return {
     sections,
     overall,
     max: MAX_OVERALL_SCORE,
     percent,
-    passed: percent >= ACCREDITATION_PASS_MARK,
-    followUpLabel: followUpCadence(percent),
-    itemsCompleted: CHECKLIST_ITEMS.length - unanswered.length,
+    passed: scoreState === 'final' && percent >= ACCREDITATION_PASS_MARK,
+    followUpLabel: scoreState === 'unscored' ? 'Score available after the first item is reviewed' : followUpCadence(percent),
+    itemsCompleted,
     itemsTotal: CHECKLIST_ITEMS.length,
     unanswered,
+    completionPercent: Math.round((itemsCompleted / CHECKLIST_ITEMS.length) * 100),
+    scoreState,
   };
 }
 
+export function scoreHeadline(score: AuditScore): string {
+  if (score.scoreState === 'unscored') return 'Not yet scored';
+  if (score.scoreState === 'provisional') {
+    return `Provisional: ${score.overall}/${score.max} (${score.percent}%) · ${score.itemsCompleted}/${score.itemsTotal} reviewed`;
+  }
+  return `${score.overall}/${score.max} (${score.percent}%)`;
+}
+
+export function accreditationLabel(score: AuditScore): string {
+  if (score.scoreState === 'unscored') return 'Not yet scored';
+  if (score.scoreState === 'provisional') return 'Provisional score';
+  return score.passed ? 'Accredited / Pass' : 'Fail';
+}
+
 export function riskTone(risk: RiskControl | ''): string {
-  if (risk === 'L') return 'bg-risk-l text-white';
-  if (risk === 'M') return 'bg-risk-m text-ink';
-  if (risk === 'H') return 'bg-risk-h text-white';
-  if (risk === 'RL' || risk === 'RM' || risk === 'RH') return 'bg-risk-r text-white';
+  if (risk === 'L' || risk === 'RL') return 'bg-risk-l text-white';
+  if (risk === 'M' || risk === 'RM') return 'bg-risk-m text-ink';
+  if (risk === 'H' || risk === 'RH') return 'bg-risk-h text-white';
   return 'bg-white text-ink border border-line';
+}
+
+export function penaltyTone(penalty: Penalty | '', selected: boolean): string {
+  if (!selected) return 'border border-line bg-slate-bg';
+  if (penalty === '-2' || penalty === 'Urgent attention required') return 'bg-risk-h text-white';
+  if (penalty === '-1' || penalty === 'Action required') return 'bg-risk-m text-ink';
+  if (penalty === 'N/A') return 'bg-risk-l text-white';
+  return 'bg-navy text-white';
 }

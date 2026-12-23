@@ -4,7 +4,7 @@ Offline-first Progressive Web App for The Work Expert QA auditors conducting ann
 
 ## What the app does
 
-- Capture the 2027 audit checklist (sections A to I, 68 items) on a phone, tablet or laptop
+- Capture the annual audit checklist (sections A to I, 68 items) on a phone, tablet or laptop
 - Work offline with IndexedDB storage for audits, findings, photos, documentation records and quality review
 - Score each section as `(10 - deductions) x weight`, with a maximum of 140 and an 80% accreditation mark
 - Run a Documentation Audit for calibration, qualifications, SOP dates and supporting files
@@ -36,4 +36,4 @@ The app stays fully usable offline. Cloud sync is ready when these Vite environm
 - `VITE_SUPABASE_URL`
 - `VITE_SUPABASE_ANON_KEY`
 
-Until then, Settings / Sync shows Local Only. The schema lives in `supabase/migrations/001_initial_schema.sql`.
+Until then, Settings / Sync shows Local Only (No Cloud Keys). The schema lives in `supabase/migrations/001_initial_schema.sql` and `supabase/migrations/002_v2_auth_audit_trail_and_issues.sql`.

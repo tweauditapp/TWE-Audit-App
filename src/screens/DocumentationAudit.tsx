@@ -1,11 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell';
-import { AuditNav } from '../components/AuditNav';
+import { AuditStickyHeader } from '../components/AuditStickyHeader';
+import { DateField } from '../components/DateField';
+import { GuidedSteps } from '../components/GuidedSteps';
+import { LockBanner } from '../components/LockBanner';
 import { DOCUMENTATION_TEMPLATES } from '../data/documentation';
+import { guidedStepState } from '../lib/auditProgress';
 import { isoToDisplay, newId, nowIso } from '../lib/dates';
+import { photoSaveErrorMessage } from '../lib/photos';
+import { scoreAudit } from '../lib/scoring';
 import { auditRepository } from '../storage/indexedDbRepository';
 import type { AuditBundle, DocAttachment, DocumentationCategory, DocumentationItem } from '../types';
+import { isAuditLocked } from '../types';
 
 const CATEGORIES: Array<{ id: DocumentationCategory | 'all'; label: string }> = [
   { id: 'all', label: 'All' },
@@ -19,6 +26,7 @@ export function DocumentationAudit() {
   const { auditId } = useParams();
   const [bundle, setBundle] = useState<AuditBundle | null>(null);
   const [filter, setFilter] = useState<DocumentationCategory | 'all'>('all');
+  const [fileError, setFileError] = useState('');
 
   async function load() {
     if (!auditId) return;
@@ -35,6 +43,7 @@ export function DocumentationAudit() {
   }, [bundle, filter]);
 
   async function patchItem(item: DocumentationItem, patch: Partial<DocumentationItem>) {
+    if (!bundle || isAuditLocked(bundle.audit)) return;
     const next = { ...item, ...patch, updatedAt: nowIso() };
     await auditRepository.saveDocumentationItem(next);
     setBundle((prev) =>
@@ -48,25 +57,32 @@ export function DocumentationAudit() {
   }
 
   async function addFiles(item: DocumentationItem, files: FileList | null) {
-    if (!auditId || !files?.length) return;
+    if (!auditId || !files?.length || !bundle || isAuditLocked(bundle.audit)) return;
+    setFileError('');
     const created: DocAttachment[] = [];
-    for (const file of Array.from(files)) {
-      const attachment: DocAttachment = {
-        id: newId(),
-        auditId,
-        documentationItemId: item.id,
-        filename: file.name,
-        mimeType: file.type || 'application/octet-stream',
-        blob: file,
-        createdAt: nowIso(),
-      };
-      await auditRepository.saveDocAttachment(attachment);
-      created.push(attachment);
+    try {
+      for (const file of Array.from(files)) {
+        const attachment: DocAttachment = {
+          id: newId(),
+          auditId,
+          documentationItemId: item.id,
+          filename: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          blob: file,
+          createdAt: nowIso(),
+          syncedAt: '',
+        };
+        await auditRepository.saveDocAttachment(attachment);
+        created.push(attachment);
+      }
+      setBundle((prev) => (prev ? { ...prev, docAttachments: [...prev.docAttachments, ...created] } : prev));
+    } catch (error) {
+      setFileError(photoSaveErrorMessage(error));
     }
-    setBundle((prev) => (prev ? { ...prev, docAttachments: [...prev.docAttachments, ...created] } : prev));
   }
 
   async function removeAttachment(attachment: DocAttachment) {
+    if (!bundle || isAuditLocked(bundle.audit)) return;
     await auditRepository.deleteDocAttachment(attachment.id);
     setBundle((prev) =>
       prev
@@ -83,14 +99,21 @@ export function DocumentationAudit() {
     );
   }
 
+  const locked = isAuditLocked(bundle.audit);
+  const score = scoreAudit(bundle.audit, bundle.responses, bundle.photos);
+
   return (
     <AppShell
       title="Documentation Audit"
       subtitle={`${bundle.audit.centreName} · ${isoToDisplay(bundle.audit.auditDate)}`}
       backTo={`/audits/${bundle.audit.id}`}
       backLabel="Overview"
+      centreName={bundle.audit.centreName}
     >
-      <AuditNav auditId={bundle.audit.id} current="/documentation" />
+      <AuditStickyHeader audit={bundle.audit} score={score} backTo={`/audits/${bundle.audit.id}`} />
+      <GuidedSteps auditId={bundle.audit.id} current="/documentation" completed={guidedStepState(bundle)} />
+      <LockBanner audit={bundle.audit} onUnlocked={() => void load()} />
+      {fileError ? <p className="mb-3 rounded-xl bg-maroon/10 px-3 py-2 text-sm font-medium text-maroon">{fileError}</p> : null}
       <p className="mb-4 rounded-xl bg-white px-3 py-2 text-sm text-muted shadow-sm ring-1 ring-line">
         Capture pre-audit records here. Dates and attached documents also appear on the related site visit items in sections C, D and F.
       </p>
@@ -122,40 +145,36 @@ export function DocumentationAudit() {
                 <p className="mt-1 text-sm text-muted">Linked to checklist item {template.relatedItemNumbers.join(', ')}.</p>
               ) : null}
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                <label className="grid gap-1 text-sm font-medium">
-                  Last date (YYYY-MM-DD)
-                  <input
-                    type="date"
-                    value={item.lastDate}
-                    onChange={(event) => void patchItem(item, { lastDate: event.target.value })}
-                    className="min-h-12 rounded-xl border border-line px-3 font-normal"
-                  />
-                </label>
-                <label className="grid gap-1 text-sm font-medium">
-                  Next due date (YYYY-MM-DD)
-                  <input
-                    type="date"
-                    value={item.nextDueDate}
-                    onChange={(event) => void patchItem(item, { nextDueDate: event.target.value })}
-                    className="min-h-12 rounded-xl border border-line px-3 font-normal"
-                  />
-                </label>
+                <DateField
+                  label="Last date"
+                  value={item.lastDate}
+                  disabled={locked}
+                  onChange={(iso) => void patchItem(item, { lastDate: iso })}
+                />
+                <DateField
+                  label="Next due date"
+                  value={item.nextDueDate}
+                  disabled={locked}
+                  onChange={(iso) => void patchItem(item, { nextDueDate: iso })}
+                />
               </div>
               <label className="mt-3 grid gap-1 text-sm font-medium">
                 Notes
                 <textarea
                   value={item.notes}
+                  disabled={locked}
                   onChange={(event) => void patchItem(item, { notes: event.target.value })}
                   rows={2}
                   className="rounded-xl border border-line px-3 py-2 font-normal"
                 />
               </label>
-              <label className="mt-3 inline-flex min-h-12 cursor-pointer items-center rounded-xl bg-teal px-4 text-sm font-semibold text-white">
+              <label className={`mt-3 inline-flex min-h-12 items-center rounded-xl bg-teal px-4 text-sm font-semibold text-white ${locked ? 'opacity-50' : 'cursor-pointer'}`}>
                 Attach PDF or image
                 <input
                   type="file"
                   accept="application/pdf,image/*"
                   multiple
+                  disabled={locked}
                   className="hidden"
                   onChange={(event) => {
                     void addFiles(item, event.target.files);
@@ -169,8 +188,9 @@ export function DocumentationAudit() {
                     <span>{attachment.filename}</span>
                     <button
                       type="button"
+                      disabled={locked}
                       onClick={() => void removeAttachment(attachment)}
-                      className="font-semibold text-maroon"
+                      className="font-semibold text-maroon disabled:opacity-50"
                     >
                       Remove
                     </button>

@@ -1,36 +1,42 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell';
-import { AuditNav } from '../components/AuditNav';
+import { AuditStickyHeader } from '../components/AuditStickyHeader';
+import { GuidedSteps } from '../components/GuidedSteps';
+import { LockBanner } from '../components/LockBanner';
 import { ScoreCard } from '../components/ScoreCard';
 import { TrendCharts } from '../components/TrendCharts';
 import { CHECKLIST_SECTIONS, ITEM_BY_NUMBER } from '../data/checklist';
+import { guidedStepState } from '../lib/auditProgress';
 import { isoToDisplay } from '../lib/dates';
 import { getPriorAudit, listCentreHistory, priorSubstandardMap, type CentreAuditPoint } from '../lib/history';
 import { scoreAudit, type AuditScore } from '../lib/scoring';
 import { auditRepository } from '../storage/indexedDbRepository';
-import type { AuditMeta, ItemResponse } from '../types';
+import type { AuditBundle, ItemResponse } from '../types';
 
 export function AuditOverview() {
   const { auditId } = useParams();
   const navigate = useNavigate();
-  const [audit, setAudit] = useState<AuditMeta | null>(null);
+  const [bundle, setBundle] = useState<AuditBundle | null>(null);
   const [score, setScore] = useState<AuditScore | null>(null);
   const [history, setHistory] = useState<CentreAuditPoint[]>([]);
   const [priorFlags, setPriorFlags] = useState<Map<number, ItemResponse>>(new Map());
 
-  useEffect(() => {
+  async function load() {
     if (!auditId) return;
-    void auditRepository.getBundle(auditId).then(async (bundle) => {
-      if (!bundle) return;
-      setAudit(bundle.audit);
-      setScore(scoreAudit(bundle.audit, bundle.responses, bundle.photos));
-      setHistory(await listCentreHistory(bundle.audit.centreName));
-      setPriorFlags(priorSubstandardMap(await getPriorAudit(bundle.audit)));
-    });
+    const next = await auditRepository.getBundle(auditId);
+    if (!next) return;
+    setBundle(next);
+    setScore(scoreAudit(next.audit, next.responses, next.photos));
+    setHistory(await listCentreHistory(next.audit.centreName));
+    setPriorFlags(priorSubstandardMap(await getPriorAudit(next.audit)));
+  }
+
+  useEffect(() => {
+    void load();
   }, [auditId]);
 
-  if (!audit || !score) {
+  if (!bundle || !score) {
     return (
       <AppShell title="Audit overview" backTo="/">
         <p className="text-muted">Loading audit...</p>
@@ -38,6 +44,7 @@ export function AuditOverview() {
     );
   }
 
+  const audit = bundle.audit;
   const redFlagItems = [...priorFlags.keys()].sort((a, b) => a - b);
 
   return (
@@ -45,7 +52,8 @@ export function AuditOverview() {
       title={audit.centreName}
       subtitle={`${isoToDisplay(audit.auditDate)} · ${audit.auditType}${audit.isSample ? ' · Sample' : ''}`}
       backTo="/"
-      backLabel="Audits"
+      backLabel="Home"
+      centreName={audit.centreName}
       actions={
         <>
           <Link
@@ -63,7 +71,9 @@ export function AuditOverview() {
         </>
       }
     >
-      <AuditNav auditId={audit.id} current="" />
+      <AuditStickyHeader audit={audit} score={score} backTo="/" />
+      <GuidedSteps auditId={audit.id} current="" completed={guidedStepState(bundle)} />
+      <LockBanner audit={audit} onUnlocked={() => void load()} />
       {audit.isSample ? (
         <p className="mb-3 rounded-xl bg-maroon/10 px-3 py-2 text-sm font-medium text-maroon">
           Sample audit based on a completed Klerksdorp report. Use it to test every screen and export.
@@ -105,7 +115,7 @@ export function AuditOverview() {
       <section className="mt-4 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-line">
         <h2 className="font-semibold text-navy">Year-on-year trends</h2>
         <p className="mt-1 text-sm text-muted">
-          Charts use every audit on record for this centre, including the current audit.
+          Charts use every audit on record for this centre, including archived and prior-year audits.
         </p>
         <div className="mt-3">
           <TrendCharts history={history} />
@@ -131,7 +141,9 @@ export function AuditOverview() {
                   <h2 className="mt-1 text-lg font-semibold text-navy">{section.name}</h2>
                 </div>
                 <p className="text-lg font-bold text-navy">
-                  {sectionScore.weightedScore}/{section.maxScore}
+                  {sectionScore.itemsCompleted === 0
+                    ? 'Not yet scored'
+                    : `${sectionScore.weightedScore}/${sectionScore.maxScore}`}
                 </p>
               </div>
               <div className="mt-3 grid grid-cols-3 gap-2 text-sm">

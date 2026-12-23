@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell';
-import { AuditNav } from '../components/AuditNav';
+import { AuditStickyHeader } from '../components/AuditStickyHeader';
+import { GuidedSteps } from '../components/GuidedSteps';
+import { LockBanner } from '../components/LockBanner';
 import {
+  CHECKLIST_ITEMS,
   CHECKLIST_SECTIONS,
   ITEM_BY_NUMBER,
   PENALTIES,
@@ -13,13 +16,15 @@ import {
   type SectionId,
 } from '../data/checklist';
 import { QR_LINKED_ITEMS, qrSummaryForItem } from '../data/qr';
+import { guidedStepState } from '../lib/auditProgress';
 import { compressImage, photoFilename } from '../lib/images';
 import { isoToDisplay, nowIso } from '../lib/dates';
 import { getPriorAudit, priorSubstandardMap } from '../lib/history';
-import { isFlagged, isItemAnswered, riskTone, scoreAudit } from '../lib/scoring';
+import { nextPhotoSequence, photoSaveErrorMessage } from '../lib/photos';
+import { isFlagged, isItemAnswered, penaltyTone, riskTone, scoreAudit } from '../lib/scoring';
 import { auditRepository } from '../storage/indexedDbRepository';
-import type { AuditMeta, DocAttachment, DocumentationItem, ItemResponse, PhotoRecord, QrReview } from '../types';
-import { responseId } from '../types';
+import type { AuditBundle, AuditMeta, DocAttachment, DocumentationItem, ItemResponse, PhotoRecord, QrReview } from '../types';
+import { isAuditLocked, responseId } from '../types';
 
 type FilterMode = 'All' | 'Unanswered' | 'Flagged';
 
@@ -27,6 +32,7 @@ export function SectionChecklist() {
   const { auditId, sectionId } = useParams();
   const navigate = useNavigate();
   const section = SECTION_BY_ID[(sectionId ?? 'A') as SectionId];
+  const [bundle, setBundle] = useState<AuditBundle | null>(null);
   const [audit, setAudit] = useState<AuditMeta | null>(null);
   const [responses, setResponses] = useState<Record<number, ItemResponse>>({});
   const [photos, setPhotos] = useState<PhotoRecord[]>([]);
@@ -36,18 +42,21 @@ export function SectionChecklist() {
   const [priorFlags, setPriorFlags] = useState<Map<number, ItemResponse>>(new Map());
   const [filter, setFilter] = useState<FilterMode>('All');
   const [savingItem, setSavingItem] = useState<number | null>(null);
+  const [photoError, setPhotoError] = useState('');
+  const [activeItem, setActiveItem] = useState<number | null>(null);
 
   async function load() {
     if (!auditId) return;
-    const bundle = await auditRepository.getBundle(auditId);
-    if (!bundle) return;
-    setAudit(bundle.audit);
-    setResponses(Object.fromEntries(bundle.responses.map((response) => [response.itemNumber, response])));
-    setPhotos(bundle.photos);
-    setDocs(bundle.documentationItems);
-    setAttachments(bundle.docAttachments);
-    setQrReview(bundle.qrReview);
-    setPriorFlags(priorSubstandardMap(await getPriorAudit(bundle.audit)));
+    const next = await auditRepository.getBundle(auditId);
+    if (!next) return;
+    setBundle(next);
+    setAudit(next.audit);
+    setResponses(Object.fromEntries(next.responses.map((response) => [response.itemNumber, response])));
+    setPhotos(next.photos);
+    setDocs(next.documentationItems);
+    setAttachments(next.docAttachments);
+    setQrReview(next.qrReview);
+    setPriorFlags(priorSubstandardMap(await getPriorAudit(next.audit)));
   }
 
   useEffect(() => {
@@ -60,6 +69,7 @@ export function SectionChecklist() {
   }, [audit, responses, photos]);
 
   const sectionScore = score?.sections.find((entry) => entry.sectionId === section?.id);
+  const locked = Boolean(audit && isAuditLocked(audit));
 
   const visibleItems = useMemo(() => {
     if (!section) return [];
@@ -72,7 +82,8 @@ export function SectionChecklist() {
   }, [section, responses, filter]);
 
   async function patchResponse(itemNumber: number, patch: Partial<ItemResponse>) {
-    if (!auditId) return;
+    if (!auditId || locked) return;
+    setActiveItem(itemNumber);
     const current = responses[itemNumber] ?? {
       id: responseId(auditId, itemNumber),
       auditId,
@@ -82,51 +93,85 @@ export function SectionChecklist() {
       details: '',
       recommendation: '',
       updatedAt: nowIso(),
+      detailsFromQr: false,
+      updatedByUserId: '',
+      updatedByEmail: '',
+      updatedByName: '',
     };
-    const next = { ...current, ...patch, updatedAt: nowIso() };
+    const next = {
+      ...current,
+      ...patch,
+      detailsFromQr: patch.details !== undefined ? false : current.detailsFromQr,
+      updatedAt: nowIso(),
+    };
     setResponses((prev) => ({ ...prev, [itemNumber]: next }));
     setSavingItem(itemNumber);
-    await auditRepository.saveResponse(next);
-    if (audit) {
-      await auditRepository.saveAudit({ ...audit, updatedAt: nowIso(), status: audit.status === 'Exported' ? 'Draft' : audit.status });
+    try {
+      await auditRepository.saveResponse(next);
+      const refreshed = await auditRepository.getAudit(auditId);
+      if (refreshed) setAudit(refreshed);
+    } finally {
+      setSavingItem(null);
     }
-    setSavingItem(null);
   }
 
   async function addPhotos(itemNumber: number, files: FileList | null) {
-    if (!auditId || !files?.length) return;
-    const existing = photos.filter((photo) => photo.itemNumber === itemNumber).length;
+    if (!auditId || !files?.length || locked || !section) return;
+    setPhotoError('');
     const created: PhotoRecord[] = [];
-    for (const [index, file] of Array.from(files).entries()) {
-      const blob = await compressImage(file);
-      const photo: PhotoRecord = {
-        id: crypto.randomUUID(),
-        auditId,
-        itemNumber,
-        filename: photoFilename(itemNumber, existing + index + 1, section.id),
-        caption: '',
-        mimeType: 'image/jpeg',
-        blob,
-        createdAt: nowIso(),
-      };
-      await auditRepository.savePhoto(photo);
-      created.push(photo);
+    let sequence = nextPhotoSequence(photos, itemNumber);
+    try {
+      for (const file of Array.from(files)) {
+        const blob = await compressImage(file);
+        const photo: PhotoRecord = {
+          id: crypto.randomUUID(),
+          auditId,
+          itemNumber,
+          filename: photoFilename(itemNumber, sequence, section.id),
+          caption: '',
+          mimeType: 'image/jpeg',
+          blob,
+          createdAt: nowIso(),
+          createdByUserId: '',
+          createdByEmail: '',
+          createdByName: '',
+          syncedAt: '',
+        };
+        await auditRepository.savePhoto(photo);
+        created.push(photo);
+        sequence += 1;
+      }
+      setPhotos((prev) => [...prev, ...created]);
+      const refreshed = await auditRepository.getAudit(auditId);
+      if (refreshed) setAudit(refreshed);
+    } catch (error) {
+      setPhotoError(photoSaveErrorMessage(error));
     }
-    setPhotos((prev) => [...prev, ...created]);
   }
 
   async function updateCaption(photo: PhotoRecord, caption: string) {
+    if (locked) return;
     const next = { ...photo, caption };
     setPhotos((prev) => prev.map((entry) => (entry.id === photo.id ? next : entry)));
     await auditRepository.savePhoto(next);
   }
 
   async function removePhoto(photo: PhotoRecord) {
+    if (locked) return;
     await auditRepository.deletePhoto(photo.id);
     setPhotos((prev) => prev.filter((entry) => entry.id !== photo.id));
   }
 
-  if (!section || !audit || !sectionScore) {
+  function jumpToNextUnanswered() {
+    const unanswered = CHECKLIST_ITEMS.find((item) => !isItemAnswered(responses[item.number]));
+    if (!unanswered || !audit) return;
+    navigate(`/audits/${audit.id}/sections/${unanswered.sectionId}`);
+    window.setTimeout(() => {
+      document.getElementById(`item-${unanswered.number}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 50);
+  }
+
+  if (!section || !audit || !sectionScore || !bundle || !score) {
     return (
       <AppShell title="Section checklist" backTo={auditId ? `/audits/${auditId}` : '/'}>
         <p className="text-muted">Loading section...</p>
@@ -144,31 +189,47 @@ export function SectionChecklist() {
       subtitle={`${audit.centreName} · weight x${section.weight}`}
       backTo={`/audits/${audit.id}`}
       backLabel="Overview"
+      centreName={audit.centreName}
+      itemNumber={activeItem}
     >
-      <AuditNav auditId={audit.id} current="" />
+      <AuditStickyHeader audit={audit} score={score} backTo={`/audits/${audit.id}`} />
+      <GuidedSteps auditId={audit.id} current={`/sections/${section.id}`} completed={guidedStepState(bundle)} />
+      <LockBanner audit={audit} onUnlocked={() => void load()} />
       <div className="safe-bottom grid gap-4">
         <div className="rounded-2xl bg-white p-3 text-sm shadow-sm ring-1 ring-line">
           <p className="font-semibold text-navy">Risk control key</p>
           <p className="mt-1 text-muted">
-            L green, M yellow, H red. An R prefix (RL, RM, RH) is orange and means a repeat finding from the previous audit.
+            L and RL green, M and RM amber, H and RH red. An R prefix means a repeat finding from the previous audit.
           </p>
+          <button
+            type="button"
+            onClick={jumpToNextUnanswered}
+            className="mt-3 min-h-11 rounded-lg bg-navy px-3 text-sm font-semibold text-white"
+          >
+            Next Unanswered
+          </button>
         </div>
+        {photoError ? <p className="rounded-xl bg-maroon/10 px-3 py-2 text-sm font-medium text-maroon">{photoError}</p> : null}
 
         {visibleItems.map((itemNumber) => {
           const item = ITEM_BY_NUMBER[itemNumber];
           const response = responses[itemNumber];
+          const answered = isItemAnswered(response);
           const itemPhotos = photos.filter((photo) => photo.itemNumber === itemNumber);
           const prior = priorFlags.get(itemNumber);
           const itemDocs = docs.filter((entry) => entry.relatedItemNumbers.includes(itemNumber));
           const qrLinked = QR_LINKED_ITEMS.includes(itemNumber);
           return (
             <article
+              id={`item-${itemNumber}`}
               key={itemNumber}
-              className={`rounded-2xl bg-white p-4 shadow-sm ring-1 ${prior ? 'ring-maroon' : 'ring-line'}`}
+              className={`rounded-2xl bg-white p-4 shadow-sm ring-1 ${
+                answered ? 'border-l-4 border-l-risk-l ring-line' : 'bg-slate-bg/40 ring-line'
+              } ${prior ? 'ring-maroon' : ''}`}
             >
               <div className="flex items-start gap-3">
                 <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-navy text-sm font-bold text-white">
-                  {item.number}
+                  {answered ? '✓' : item.number}
                 </span>
                 <div>
                   <div className="flex flex-wrap gap-2">
@@ -236,6 +297,7 @@ export function SectionChecklist() {
                       <button
                         key={risk}
                         type="button"
+                        disabled={locked}
                         title={risk.startsWith('R') ? 'Repeat finding' : `Risk control ${risk}`}
                         onClick={() => void patchResponse(itemNumber, { riskControl: risk as RiskControl })}
                         className={`min-h-12 rounded-xl text-sm font-bold ${
@@ -243,7 +305,7 @@ export function SectionChecklist() {
                             ? riskTone(risk)
                             : prior && risk.startsWith('R')
                               ? 'border-2 border-risk-r bg-risk-r/10 text-risk-r'
-                              : 'border border-line bg-slate-bg'
+                              : 'border border-line bg-white'
                         }`}
                       >
                         {risk}
@@ -262,10 +324,9 @@ export function SectionChecklist() {
                       <button
                         key={penalty}
                         type="button"
+                        disabled={locked}
                         onClick={() => void patchResponse(itemNumber, { penalty: penalty as Penalty })}
-                        className={`min-h-11 rounded-xl px-3 text-sm font-semibold ${
-                          selected ? 'bg-navy text-white' : 'border border-line bg-slate-bg'
-                        }`}
+                        className={`min-h-11 rounded-xl px-3 text-sm font-semibold ${penaltyTone(penalty, selected)}`}
                       >
                         {penalty}
                       </button>
@@ -278,6 +339,7 @@ export function SectionChecklist() {
                 Details / findings
                 <textarea
                   value={response?.details ?? ''}
+                  disabled={locked}
                   onChange={(event) => void patchResponse(itemNumber, { details: event.target.value })}
                   rows={4}
                   placeholder={item.detailsHints[0] ?? 'Record what was observed on site.'}
@@ -292,6 +354,7 @@ export function SectionChecklist() {
                     <button
                       key={preset}
                       type="button"
+                      disabled={locked}
                       onClick={() => void patchResponse(itemNumber, { recommendation: preset })}
                       className="rounded-xl border border-line bg-slate-bg px-3 py-2 text-left text-xs font-medium"
                     >
@@ -301,6 +364,7 @@ export function SectionChecklist() {
                 </div>
                 <textarea
                   value={response?.recommendation ?? ''}
+                  disabled={locked}
                   onChange={(event) =>
                     void patchResponse(itemNumber, { recommendation: event.target.value })
                   }
@@ -311,13 +375,14 @@ export function SectionChecklist() {
 
               <div className="mt-4">
                 <div className="flex flex-wrap gap-2">
-                  <label className="inline-flex min-h-12 cursor-pointer items-center rounded-xl bg-teal px-4 text-sm font-semibold text-white">
+                  <label className={`inline-flex min-h-12 items-center rounded-xl bg-teal px-4 text-sm font-semibold text-white ${locked ? 'opacity-50' : 'cursor-pointer'}`}>
                     Add photo
                     <input
                       type="file"
                       accept="image/*"
                       capture="environment"
                       multiple
+                      disabled={locked}
                       className="hidden"
                       onChange={(event) => {
                         void addPhotos(itemNumber, event.target.files);
@@ -325,12 +390,13 @@ export function SectionChecklist() {
                       }}
                     />
                   </label>
-                  <label className="inline-flex min-h-12 cursor-pointer items-center rounded-xl border border-line px-4 text-sm font-semibold">
+                  <label className={`inline-flex min-h-12 items-center rounded-xl border border-line px-4 text-sm font-semibold ${locked ? 'opacity-50' : 'cursor-pointer'}`}>
                     Gallery
                     <input
                       type="file"
                       accept="image/*"
                       multiple
+                      disabled={locked}
                       className="hidden"
                       onChange={(event) => {
                         void addPhotos(itemNumber, event.target.files);
@@ -344,6 +410,7 @@ export function SectionChecklist() {
                     <PhotoThumb
                       key={photo.id}
                       photo={photo}
+                      locked={locked}
                       onCaption={(caption) => void updateCaption(photo, caption)}
                       onDelete={() => void removePhoto(photo)}
                     />
@@ -358,14 +425,38 @@ export function SectionChecklist() {
         })}
       </div>
 
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          disabled={!previous}
+          onClick={() => previous && navigate(`/audits/${audit.id}/sections/${previous.id}`)}
+          className="min-h-12 rounded-xl border border-line text-sm font-semibold disabled:opacity-40"
+        >
+          Previous Section
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            next
+              ? navigate(`/audits/${audit.id}/sections/${next.id}`)
+              : navigate(`/audits/${audit.id}/review`)
+          }
+          className="min-h-12 rounded-xl bg-teal text-sm font-semibold text-white"
+        >
+          {next ? 'Next Section' : 'Review and export'}
+        </button>
+      </div>
+
       <div className="no-print fixed inset-x-0 bottom-0 z-30 border-t border-line bg-white/95 px-4 py-3 backdrop-blur">
         <div className="mx-auto flex max-w-5xl flex-col gap-2">
           <div className="flex items-center justify-between text-sm">
             <p className="font-semibold text-navy">
-              Section score {sectionScore.weightedScore}/{sectionScore.maxScore}
+              {sectionScore.itemsCompleted === 0
+                ? 'Section not yet scored'
+                : `Section score ${sectionScore.weightedScore}/${sectionScore.maxScore}`}
             </p>
             <p className="text-muted">
-              (10 - {sectionScore.deduction}) x {section.weight}
+              {sectionScore.itemsCompleted}/{sectionScore.itemsTotal} reviewed
             </p>
           </div>
           <div className="grid grid-cols-3 gap-2">
@@ -382,27 +473,6 @@ export function SectionChecklist() {
               </button>
             ))}
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={!previous}
-              onClick={() => previous && navigate(`/audits/${audit.id}/sections/${previous.id}`)}
-              className="min-h-11 rounded-lg border border-line text-sm font-semibold disabled:opacity-40"
-            >
-              Previous section
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                next
-                  ? navigate(`/audits/${audit.id}/sections/${next.id}`)
-                  : navigate(`/audits/${audit.id}/review`)
-              }
-              className="min-h-11 rounded-lg bg-teal text-sm font-semibold text-white"
-            >
-              {next ? 'Next section' : 'Review and export'}
-            </button>
-          </div>
         </div>
       </div>
     </AppShell>
@@ -411,10 +481,12 @@ export function SectionChecklist() {
 
 function PhotoThumb({
   photo,
+  locked,
   onCaption,
   onDelete,
 }: {
   photo: PhotoRecord;
+  locked: boolean;
   onCaption: (caption: string) => void;
   onDelete: () => void;
 }) {
@@ -436,14 +508,16 @@ function PhotoThumb({
         <p className="text-xs font-semibold text-muted">{photo.filename}</p>
         <input
           value={photo.caption}
+          disabled={locked}
           onChange={(event) => onCaption(event.target.value)}
           placeholder="Caption"
           className="min-h-11 rounded-lg border border-line px-3 text-sm"
         />
         <button
           type="button"
+          disabled={locked}
           onClick={onDelete}
-          className="min-h-11 rounded-lg border border-maroon text-sm font-semibold text-maroon"
+          className="min-h-11 rounded-lg border border-maroon text-sm font-semibold text-maroon disabled:opacity-50"
         >
           Delete photo
         </button>

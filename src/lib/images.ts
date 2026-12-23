@@ -2,6 +2,9 @@ const MAX_EDGE = 1280;
 const JPEG_QUALITY = 0.75;
 
 export async function compressImage(file: File): Promise<Blob> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error(`"${file.name}" is not a supported image. Use a photo from the camera or gallery.`);
+  }
   const bitmap = await createImageBitmap(file);
   const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height));
   const width = Math.max(1, Math.round(bitmap.width * scale));

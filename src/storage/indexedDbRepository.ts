@@ -1,21 +1,31 @@
 import Dexie, { type Table } from 'dexie';
 import { DOCUMENTATION_TEMPLATES } from '../data/documentation';
 import { emptyQrReview } from '../data/qr';
-import { nowIso } from '../lib/dates';
-import { buildFollowUpSchedule } from '../lib/followUp';
+import { newId, nowIso } from '../lib/dates';
+import { buildFollowUpSchedule, recalculateFollowUpSchedule } from '../lib/followUp';
+import { currentActor, currentRole } from '../lib/identity';
 import { scoreAudit } from '../lib/scoring';
 import type {
   AuditBundle,
+  AuditLogEntry,
   AuditMeta,
   DocAttachment,
   DocumentationItem,
   FollowUpRecord,
+  IssueReport,
   ItemResponse,
   PhotoRecord,
   QrReview,
   SyncQueueItem,
 } from '../types';
-import { normalizeAudit } from '../types';
+import {
+  isAuditLocked,
+  normalizeAttachment,
+  normalizeAudit,
+  normalizeFollowUp,
+  normalizePhoto,
+  normalizeResponse,
+} from '../types';
 import type { AuditRepository } from './repository';
 
 class TweAuditDatabase extends Dexie {
@@ -27,6 +37,8 @@ class TweAuditDatabase extends Dexie {
   qrReviews!: Table<QrReview, string>;
   followUps!: Table<FollowUpRecord, string>;
   syncQueue!: Table<SyncQueueItem, string>;
+  auditLogs!: Table<AuditLogEntry, string>;
+  issueReports!: Table<IssueReport, string>;
 
   constructor() {
     super('twe-audit-app');
@@ -45,6 +57,18 @@ class TweAuditDatabase extends Dexie {
       followUps: 'id, auditId, centreName',
       syncQueue: 'id, entity, entityId, updatedAt',
     });
+    this.version(3).stores({
+      audits: 'id, centreName, auditDate, status, updatedAt, isSample, isArchived',
+      responses: 'id, auditId, itemNumber, [auditId+itemNumber]',
+      photos: 'id, auditId, itemNumber, [auditId+itemNumber]',
+      documentationItems: 'id, auditId, category',
+      docAttachments: 'id, auditId, documentationItemId',
+      qrReviews: 'auditId',
+      followUps: 'id, auditId, centreName',
+      syncQueue: 'id, entity, entityId, updatedAt',
+      auditLogs: 'id, auditId, createdAt',
+      issueReports: 'id, createdAt, auditId',
+    });
   }
 }
 
@@ -61,6 +85,65 @@ async function enqueue(entity: string, entityId: string): Promise<void> {
   } catch {
     // Local storage must keep working even if the sync queue cannot be written.
   }
+}
+
+function stampAudit(audit: AuditMeta): AuditMeta {
+  const actor = currentActor();
+  const next = normalizeAudit(audit);
+  return {
+    ...next,
+    createdByUserId: next.createdByUserId || actor.userId,
+    createdByEmail: next.createdByEmail || actor.email,
+    createdByName: next.createdByName || actor.name,
+    updatedByUserId: actor.userId,
+    updatedByEmail: actor.email,
+    updatedByName: actor.name,
+  };
+}
+
+async function writeLog(
+  auditId: string,
+  action: string,
+  detail: string,
+  reason = '',
+): Promise<void> {
+  const actor = currentActor();
+  const entry: AuditLogEntry = {
+    id: newId(),
+    auditId,
+    action,
+    detail,
+    reason,
+    createdAt: nowIso(),
+    userId: actor.userId,
+    email: actor.email,
+    name: actor.name,
+  };
+  await db.auditLogs.put(entry);
+  await enqueue('audit_logs', entry.id);
+}
+
+async function refreshFollowUp(audit: AuditMeta): Promise<void> {
+  const existing = await db.followUps.where('auditId').equals(audit.id).first();
+  const responses = await db.responses.where('auditId').equals(audit.id).toArray();
+  const photos = await db.photos.where('auditId').equals(audit.id).toArray();
+  const score = scoreAudit(audit, responses.map(normalizeResponse), photos.map(normalizePhoto));
+  const percent = score.scoreState === 'unscored' ? 79 : score.percent;
+  if (!existing) {
+    await db.followUps.put(
+      buildFollowUpSchedule(audit.id, audit.centreName, audit.auditDate, percent),
+    );
+    return;
+  }
+  const shouldRecalc =
+    audit.status === 'Completed' ||
+    audit.status === 'Exported' ||
+    score.scoreState !== 'unscored';
+  if (!shouldRecalc) return;
+  const next = recalculateFollowUpSchedule(normalizeFollowUp(existing), percent);
+  next.centreName = audit.centreName;
+  await db.followUps.put(next);
+  await enqueue('follow_ups', next.id);
 }
 
 export async function ensureAuditModules(audit: AuditMeta): Promise<void> {
@@ -87,15 +170,17 @@ export async function ensureAuditModules(audit: AuditMeta): Promise<void> {
     await db.qrReviews.put(emptyQrReview(audit.id));
   }
 
-  const followUp = await db.followUps.where('auditId').equals(audit.id).first();
-  if (!followUp) {
-    const responses = await db.responses.where('auditId').equals(audit.id).toArray();
-    const photos = await db.photos.where('auditId').equals(audit.id).toArray();
-    const score = scoreAudit(audit, responses, photos);
-    await db.followUps.put(
-      buildFollowUpSchedule(audit.id, audit.centreName, audit.auditDate, score.percent),
-    );
+  await refreshFollowUp(audit);
+}
+
+async function assertWritable(auditId: string): Promise<AuditMeta> {
+  const audit = await db.audits.get(auditId);
+  if (!audit) throw new Error('This audit could not be found on this device.');
+  const normalised = normalizeAudit(audit);
+  if (isAuditLocked(normalised)) {
+    throw new Error('This audit is locked. An admin must reopen it with a written reason before edits can be saved.');
   }
+  return normalised;
 }
 
 export class IndexedDbAuditRepository implements AuditRepository {
@@ -110,13 +195,43 @@ export class IndexedDbAuditRepository implements AuditRepository {
   }
 
   async saveAudit(audit: AuditMeta): Promise<void> {
-    const next = normalizeAudit(audit);
+    const existing = await db.audits.get(audit.id);
+    if (existing && isAuditLocked(normalizeAudit(existing))) {
+      const unlocking = Boolean(existing.lockedAt || existing.status === 'Completed' || existing.status === 'Exported')
+        && audit.status !== 'Completed'
+        && audit.status !== 'Exported'
+        && !audit.lockedAt;
+      if (!unlocking) {
+        throw new Error('This audit is locked. An admin must reopen it with a written reason before edits can be saved.');
+      }
+    }
+    const next = stampAudit(audit);
+    if ((next.status === 'Completed' || next.status === 'Exported') && !next.lockedAt) {
+      next.lockedAt = nowIso();
+      next.lockedBy = currentActor().userId || currentActor().name;
+    }
     await db.audits.put(next);
     await ensureAuditModules(next);
     await enqueue('audits', next.id);
+    if (!existing) {
+      await writeLog(next.id, 'created', `Audit created for ${next.centreName}.`);
+    } else if (existing.status !== next.status) {
+      await writeLog(next.id, 'status', `Status changed from ${existing.status} to ${next.status}.`);
+    }
+    if (
+      (next.status === 'Completed' || next.status === 'Exported') &&
+      existing &&
+      existing.status !== next.status
+    ) {
+      await writeLog(next.id, 'locked', 'Audit locked after it was marked completed or exported.');
+    }
   }
 
   async deleteAudit(id: string): Promise<void> {
+    const audit = await this.getAudit(id);
+    if (audit && !((audit.status === 'Draft' || audit.status === 'In Progress') && !isAuditLocked(audit))) {
+      throw new Error('Completed audits cannot be deleted. Archive the audit instead.');
+    }
     await db.transaction(
       'rw',
       [
@@ -139,6 +254,20 @@ export class IndexedDbAuditRepository implements AuditRepository {
       },
     );
     await enqueue('audits', id);
+    await writeLog(id, 'deleted', 'Draft audit deleted from this device.');
+  }
+
+  async archiveAudit(id: string, archived = true): Promise<void> {
+    const audit = await this.getAudit(id);
+    if (!audit) return;
+    const next = stampAudit({
+      ...audit,
+      isArchived: archived,
+      updatedAt: nowIso(),
+    });
+    await db.audits.put(next);
+    await enqueue('audits', id);
+    await writeLog(id, archived ? 'archived' : 'unarchived', archived ? 'Audit archived.' : 'Audit restored from the archive.');
   }
 
   async getBundle(id: string): Promise<AuditBundle | null> {
@@ -166,38 +295,80 @@ export class IndexedDbAuditRepository implements AuditRepository {
   }
 
   async listResponses(auditId: string): Promise<ItemResponse[]> {
-    return db.responses.where('auditId').equals(auditId).toArray();
+    const rows = await db.responses.where('auditId').equals(auditId).toArray();
+    return rows.map(normalizeResponse);
   }
 
   async saveResponse(response: ItemResponse): Promise<void> {
-    await db.responses.put(response);
-    await enqueue('audit_responses', response.id);
+    await assertWritable(response.auditId);
+    const actor = currentActor();
+    const next = normalizeResponse({
+      ...response,
+      updatedByUserId: actor.userId,
+      updatedByEmail: actor.email,
+      updatedByName: actor.name,
+    });
+    await db.responses.put(next);
+    await enqueue('audit_responses', next.id);
+    const audit = await this.getAudit(next.auditId);
+    if (audit) {
+      const status = audit.status === 'Draft' ? 'In Progress' : audit.status;
+      await db.audits.put(stampAudit({ ...audit, status, updatedAt: nowIso() }));
+      await refreshFollowUp({ ...audit, status });
+    }
+    await writeLog(next.auditId, 'item-edit', `Item ${next.itemNumber} updated.`);
   }
 
   async saveResponses(responses: ItemResponse[]): Promise<void> {
-    await db.responses.bulkPut(responses);
-    for (const response of responses) {
+    if (!responses.length) return;
+    await assertWritable(responses[0].auditId);
+    const actor = currentActor();
+    const next = responses.map((response) =>
+      normalizeResponse({
+        ...response,
+        updatedByUserId: actor.userId,
+        updatedByEmail: actor.email,
+        updatedByName: actor.name,
+      }),
+    );
+    await db.responses.bulkPut(next);
+    for (const response of next) {
       await enqueue('audit_responses', response.id);
+      await writeLog(response.auditId, 'item-edit', `Item ${response.itemNumber} updated.`);
     }
   }
 
   async listPhotos(auditId: string): Promise<PhotoRecord[]> {
     const photos = await db.photos.where('auditId').equals(auditId).toArray();
-    return photos.sort((a, b) => a.itemNumber - b.itemNumber || a.createdAt.localeCompare(b.createdAt));
+    return photos
+      .map(normalizePhoto)
+      .sort((a, b) => a.itemNumber - b.itemNumber || a.createdAt.localeCompare(b.createdAt));
   }
 
   async savePhoto(photo: PhotoRecord): Promise<void> {
-    await db.photos.put(photo);
-    await enqueue('audit_photos', photo.id);
+    await assertWritable(photo.auditId);
+    const actor = currentActor();
+    const next = normalizePhoto({
+      ...photo,
+      createdByUserId: photo.createdByUserId || actor.userId,
+      createdByEmail: photo.createdByEmail || actor.email,
+      createdByName: photo.createdByName || actor.name,
+    });
+    await db.photos.put(next);
+    await enqueue('audit_photos', next.id);
+    await writeLog(next.auditId, 'photo', `Photo ${next.filename} saved for item ${next.itemNumber}.`);
   }
 
   async deletePhoto(id: string): Promise<void> {
+    const photo = await db.photos.get(id);
+    if (photo) await assertWritable(photo.auditId);
     await db.photos.delete(id);
     await enqueue('audit_photos', id);
+    if (photo) await writeLog(photo.auditId, 'photo-delete', `Photo ${photo.filename} removed.`);
   }
 
   async replaceBundle(bundle: AuditBundle): Promise<void> {
-    const audit = normalizeAudit(bundle.audit);
+    const audit = stampAudit(bundle.audit);
     await db.transaction(
       'rw',
       [
@@ -217,16 +388,16 @@ export class IndexedDbAuditRepository implements AuditRepository {
         await db.docAttachments.where('auditId').equals(audit.id).delete();
         await db.qrReviews.delete(audit.id);
         await db.followUps.where('auditId').equals(audit.id).delete();
-        if (bundle.responses.length) await db.responses.bulkPut(bundle.responses);
-        if (bundle.photos.length) await db.photos.bulkPut(bundle.photos);
+        if (bundle.responses.length) await db.responses.bulkPut(bundle.responses.map(normalizeResponse));
+        if (bundle.photos.length) await db.photos.bulkPut(bundle.photos.map(normalizePhoto));
         if (bundle.documentationItems?.length) {
           await db.documentationItems.bulkPut(bundle.documentationItems);
         }
         if (bundle.docAttachments?.length) {
-          await db.docAttachments.bulkPut(bundle.docAttachments);
+          await db.docAttachments.bulkPut(bundle.docAttachments.map(normalizeAttachment));
         }
         if (bundle.qrReview) await db.qrReviews.put(bundle.qrReview);
-        if (bundle.followUp) await db.followUps.put(bundle.followUp);
+        if (bundle.followUp) await db.followUps.put(normalizeFollowUp(bundle.followUp));
       },
     );
     await ensureAuditModules(audit);
@@ -239,27 +410,35 @@ export class IndexedDbAuditRepository implements AuditRepository {
   }
 
   async saveDocumentationItem(item: DocumentationItem): Promise<void> {
+    await assertWritable(item.auditId);
     await db.documentationItems.put(item);
     await enqueue('documentation_items', item.id);
   }
 
   async deleteDocumentationItem(id: string): Promise<void> {
+    const item = await db.documentationItems.get(id);
+    if (item) await assertWritable(item.auditId);
     await db.documentationItems.delete(id);
     await db.docAttachments.where('documentationItemId').equals(id).delete();
     await enqueue('documentation_items', id);
   }
 
   async listDocAttachments(auditId: string): Promise<DocAttachment[]> {
-    return db.docAttachments.where('auditId').equals(auditId).toArray();
+    const rows = await db.docAttachments.where('auditId').equals(auditId).toArray();
+    return rows.map(normalizeAttachment);
   }
 
   async saveDocAttachment(attachment: DocAttachment): Promise<void> {
-    await db.docAttachments.put(attachment);
-    await enqueue('documentation_items', attachment.documentationItemId);
+    await assertWritable(attachment.auditId);
+    await db.docAttachments.put(normalizeAttachment(attachment));
+    await enqueue('doc_attachments', attachment.id);
   }
 
   async deleteDocAttachment(id: string): Promise<void> {
+    const attachment = await db.docAttachments.get(id);
+    if (attachment) await assertWritable(attachment.auditId);
     await db.docAttachments.delete(id);
+    await enqueue('doc_attachments', id);
   }
 
   async getQrReview(auditId: string): Promise<QrReview | null> {
@@ -267,20 +446,23 @@ export class IndexedDbAuditRepository implements AuditRepository {
   }
 
   async saveQrReview(review: QrReview): Promise<void> {
+    await assertWritable(review.auditId);
     await db.qrReviews.put(review);
     await enqueue('qr_reviews', review.auditId);
   }
 
   async getFollowUp(auditId: string): Promise<FollowUpRecord | null> {
-    return (await db.followUps.where('auditId').equals(auditId).first()) ?? null;
+    const row = await db.followUps.where('auditId').equals(auditId).first();
+    return row ? normalizeFollowUp(row) : null;
   }
 
   async listFollowUps(): Promise<FollowUpRecord[]> {
-    return db.followUps.toArray();
+    const rows = await db.followUps.toArray();
+    return rows.map(normalizeFollowUp);
   }
 
   async saveFollowUp(followUp: FollowUpRecord): Promise<void> {
-    await db.followUps.put(followUp);
+    await db.followUps.put(normalizeFollowUp(followUp));
     await enqueue('follow_ups', followUp.id);
   }
 
@@ -291,7 +473,69 @@ export class IndexedDbAuditRepository implements AuditRepository {
   async clearSyncQueue(ids: string[]): Promise<void> {
     if (ids.length) await db.syncQueue.bulkDelete(ids);
   }
+
+  async listAuditLogs(auditId?: string): Promise<AuditLogEntry[]> {
+    const rows = auditId
+      ? await db.auditLogs.where('auditId').equals(auditId).toArray()
+      : await db.auditLogs.toArray();
+    return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async appendAuditLog(entry: AuditLogEntry): Promise<void> {
+    await db.auditLogs.put(entry);
+    await enqueue('audit_logs', entry.id);
+  }
+
+  async listIssueReports(): Promise<IssueReport[]> {
+    const rows = await db.issueReports.toArray();
+    return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async saveIssueReport(report: IssueReport): Promise<void> {
+    await db.issueReports.put(report);
+    await enqueue('issue_reports', report.id);
+  }
+
+  async markPhotoSynced(id: string, syncedAt: string): Promise<void> {
+    const photo = await db.photos.get(id);
+    if (!photo) return;
+    await db.photos.put({ ...normalizePhoto(photo), syncedAt });
+  }
+
+  async markAttachmentSynced(id: string, syncedAt: string): Promise<void> {
+    const attachment = await db.docAttachments.get(id);
+    if (!attachment) return;
+    await db.docAttachments.put({ ...normalizeAttachment(attachment), syncedAt });
+  }
+
+  async markIssueSynced(id: string, syncedAt: string): Promise<void> {
+    const report = await db.issueReports.get(id);
+    if (!report) return;
+    await db.issueReports.put({ ...report, syncedAt });
+  }
 }
 
 export const auditRepository: AuditRepository = new IndexedDbAuditRepository();
 export { db as auditDatabase };
+
+export async function unlockAudit(auditId: string, reason: string): Promise<AuditMeta> {
+  const trimmed = reason.trim();
+  if (!trimmed) throw new Error('Enter a written reason before reopening this audit.');
+  const role = currentRole();
+  if (role !== 'local' && role !== 'admin') {
+    throw new Error('Only a TWE admin can reopen a locked audit.');
+  }
+  const audit = await auditRepository.getAudit(auditId);
+  if (!audit) throw new Error('This audit could not be found on this device.');
+  const next: AuditMeta = {
+    ...audit,
+    status: 'In Progress',
+    lockedAt: '',
+    lockedBy: '',
+    updatedAt: nowIso(),
+  };
+  await db.audits.put(stampAudit(next));
+  await enqueue('audits', auditId);
+  await writeLog(auditId, 'unlocked', 'Audit reopened for editing.', trimmed);
+  return (await auditRepository.getAudit(auditId))!;
+}

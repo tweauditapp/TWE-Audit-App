@@ -1,22 +1,25 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AppShell } from '../components/AppShell';
-import { addMonthsIso, isoToDisplay, nowIso } from '../lib/dates';
+import { DateField } from '../components/DateField';
+import { isoToDisplay, nowIso } from '../lib/dates';
 import { downloadBlob } from '../lib/images';
 import { buildFollowUpIcs, icsFilename } from '../lib/icsExport';
 import {
   derivedActionPlanStatus,
   derivedMeetingStatus,
   followUpIntervalMonths,
+  recalculateFollowUpSchedule,
 } from '../lib/followUp';
-import { scoreAudit } from '../lib/scoring';
+import { scoreAudit, scoreHeadline } from '../lib/scoring';
 import { auditRepository } from '../storage/indexedDbRepository';
-import type { ActionPlanStatus, AuditMeta, FollowUpRecord } from '../types';
+import type { ActionPlanStatus, AuditMeta, FollowUpRecord, MeetingStatus } from '../types';
 
 interface FollowUpRow {
   audit: AuditMeta;
   followUp: FollowUpRecord;
   percent: number;
+  headline: string;
 }
 
 export function FollowUps() {
@@ -26,11 +29,17 @@ export function FollowUps() {
     const audits = await auditRepository.listAudits();
     const next: FollowUpRow[] = [];
     for (const audit of audits) {
-      if (audit.status === 'Draft') continue;
+      if (audit.status === 'Draft' || audit.status === 'In Progress') continue;
       const bundle = await auditRepository.getBundle(audit.id);
       if (!bundle?.followUp) continue;
       const score = scoreAudit(bundle.audit, bundle.responses, bundle.photos);
-      next.push({ audit, followUp: bundle.followUp, percent: score.percent });
+      if (score.scoreState !== 'final') continue;
+      next.push({
+        audit,
+        followUp: bundle.followUp,
+        percent: score.percent,
+        headline: scoreHeadline(score),
+      });
     }
     setRows(next.sort((a, b) => a.followUp.actionPlanDueDate.localeCompare(b.followUp.actionPlanDueDate)));
   }
@@ -53,7 +62,7 @@ export function FollowUps() {
         const meetingStatus = derivedMeetingStatus(meeting.date, meeting.status);
         if (meetingStatus === 'Overdue') {
           overdue.push(`${row.audit.centreName}: follow-up meeting was due ${isoToDisplay(meeting.date)}.`);
-        } else if (meetingStatus === 'Scheduled') {
+        } else if (meetingStatus === 'Scheduled' || meetingStatus === 'Rescheduled') {
           upcoming.push(`${row.audit.centreName}: follow-up meeting on ${isoToDisplay(meeting.date)}.`);
         }
       }
@@ -62,22 +71,39 @@ export function FollowUps() {
   }, [rows]);
 
   async function updateDueDate(row: FollowUpRow, iso: string) {
-    const interval = followUpIntervalMonths(row.percent);
-    const next = {
-      ...row.followUp,
-      actionPlanDueDate: iso,
-      meetings: row.followUp.meetings.map((meeting, index) => ({
-        ...meeting,
-        date: addMonthsIso(iso, interval * (index + 1)),
-      })),
-      updatedAt: nowIso(),
-    };
+    const next = recalculateFollowUpSchedule(
+      { ...row.followUp, actionPlanDueDate: iso, updatedAt: nowIso() },
+      row.percent,
+    );
     await auditRepository.saveFollowUp(next);
     await refresh();
   }
 
   async function updateStatus(row: FollowUpRow, status: ActionPlanStatus) {
     const next = { ...row.followUp, actionPlanStatus: status, updatedAt: nowIso() };
+    await auditRepository.saveFollowUp(next);
+    await refresh();
+  }
+
+  async function updateMeeting(
+    row: FollowUpRow,
+    meetingId: string,
+    patch: { date?: string; status?: MeetingStatus },
+  ) {
+    const next = {
+      ...row.followUp,
+      meetings: row.followUp.meetings.map((meeting) =>
+        meeting.id === meetingId
+          ? {
+              ...meeting,
+              ...patch,
+              dateManuallyEdited: patch.date ? true : meeting.dateManuallyEdited,
+              status: patch.status ?? (patch.date ? 'Rescheduled' : meeting.status),
+            }
+          : meeting,
+      ),
+      updatedAt: nowIso(),
+    };
     await auditRepository.saveFollowUp(next);
     await refresh();
   }
@@ -120,7 +146,7 @@ export function FollowUps() {
                 <div>
                   <h2 className="text-lg font-semibold text-navy">{row.audit.centreName}</h2>
                   <p className="text-sm text-muted">
-                    {isoToDisplay(row.audit.auditDate)} · {row.percent}% · every {interval} month
+                    {isoToDisplay(row.audit.auditDate)} · {row.headline} · every {interval} month
                     {interval === 1 ? '' : 's'}
                   </p>
                 </div>
@@ -133,15 +159,11 @@ export function FollowUps() {
                 </span>
               </div>
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                <label className="grid gap-1 text-sm font-medium">
-                  Action plan due date
-                  <input
-                    type="date"
-                    value={row.followUp.actionPlanDueDate}
-                    onChange={(event) => void updateDueDate(row, event.target.value)}
-                    className="min-h-12 rounded-xl border border-line px-3 font-normal"
-                  />
-                </label>
+                <DateField
+                  label="Action plan due date"
+                  value={row.followUp.actionPlanDueDate}
+                  onChange={(iso) => void updateDueDate(row, iso)}
+                />
                 <label className="grid gap-1 text-sm font-medium">
                   Action plan status
                   <select
@@ -155,12 +177,32 @@ export function FollowUps() {
                   </select>
                 </label>
               </div>
-              <div className="mt-3 grid gap-2">
+              <div className="mt-3 grid gap-3">
                 {row.followUp.meetings.map((meeting, index) => (
-                  <p key={meeting.id} className="rounded-lg bg-slate-bg px-3 py-2 text-sm">
-                    Meeting {index + 1}: {isoToDisplay(meeting.date)} ·{' '}
-                    {derivedMeetingStatus(meeting.date, meeting.status)}
-                  </p>
+                  <div key={meeting.id} className="grid gap-2 rounded-lg bg-slate-bg p-3 sm:grid-cols-[1fr_auto]">
+                    <DateField
+                      label={`Meeting ${index + 1}`}
+                      value={meeting.date}
+                      onChange={(iso) => void updateMeeting(row, meeting.id, { date: iso })}
+                    />
+                    <label className="grid gap-1 text-sm font-medium">
+                      Meeting status
+                      <select
+                        value={meeting.status === 'Overdue' ? 'Scheduled' : meeting.status}
+                        onChange={(event) =>
+                          void updateMeeting(row, meeting.id, { status: event.target.value as MeetingStatus })
+                        }
+                        className="min-h-12 rounded-xl border border-line px-3 font-normal"
+                      >
+                        <option>Scheduled</option>
+                        <option>Completed</option>
+                        <option>Rescheduled</option>
+                      </select>
+                    </label>
+                    <p className="text-xs text-muted sm:col-span-2">
+                      Shown status: {derivedMeetingStatus(meeting.date, meeting.status)}
+                    </p>
+                  </div>
                 ))}
               </div>
               <div className="mt-4 flex flex-wrap gap-2">

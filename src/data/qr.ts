@@ -55,14 +55,20 @@ export function qrTotalScore(review: QrReview): number {
   return Math.round((scores.reduce((sum, value) => sum + value, 0) / scores.length) * 10) / 10;
 }
 
-export function shouldReplaceDetailsWithQr(details: string): boolean {
+export function looksLikeQrDetails(details: string): boolean {
   const value = details.trim();
-  return (
-    !value ||
-    value.startsWith('No limitations noted') ||
-    value.startsWith('As per the most recent quality review') ||
-    value.includes('Please refer to the quality review')
-  );
+  if (!value) return true;
+  if (value.startsWith('No limitations noted')) return true;
+  if (value.startsWith('As per the most recent quality review')) return true;
+  if (value.includes('Please refer to the quality review')) return true;
+  return QR_CATEGORIES.some((category) => value.startsWith(`${category.label}:`));
+}
+
+export function shouldReplaceDetailsWithQr(
+  details: string,
+  detailsFromQr = false,
+): boolean {
+  return detailsFromQr || looksLikeQrDetails(details);
 }
 
 export function qrSummaryForItem(review: QrReview | null, itemNumber: number): string {

@@ -1,16 +1,30 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
 import { TWE_CENTRES } from '../data/centres';
 import { auditRepository } from '../storage/indexedDbRepository';
-import type { AuditBundle } from '../types';
+import type { AuditBundle, CachedIdentity, UserRole } from '../types';
+import {
+  cacheIdentity,
+  clearCachedIdentity,
+  readCachedIdentity,
+} from './identity';
 
-export type SyncStatusLabel = 'Local Only' | 'Synced' | 'Syncing' | 'Offline Queue';
+export type SyncStatusLabel =
+  | 'Local Only (No Cloud Keys)'
+  | 'Sign in to sync'
+  | 'Offline (Saved locally)'
+  | 'Syncing...'
+  | 'Sync Error'
+  | 'Synced';
 
 export interface SyncSnapshot {
   configured: boolean;
+  signedIn: boolean;
   status: SyncStatusLabel;
+  statusText: string;
   queued: number;
   lastSyncedAt: string | null;
   lastError: string;
+  identity: CachedIdentity | null;
 }
 
 const LAST_SYNC_KEY = 'twe-audit-last-sync';
@@ -19,6 +33,7 @@ const listeners = new Set<(snapshot: SyncSnapshot) => void>();
 let client: SupabaseClient | null | undefined;
 let syncing = false;
 let lastError = '';
+let authReady: Promise<void> | null = null;
 
 function envValue(name: 'VITE_SUPABASE_URL' | 'VITE_SUPABASE_ANON_KEY'): string {
   const value = import.meta.env[name];
@@ -29,6 +44,15 @@ export function isSupabaseConfigured(): boolean {
   return Boolean(envValue('VITE_SUPABASE_URL') && envValue('VITE_SUPABASE_ANON_KEY'));
 }
 
+export function extractErrorMessage(error: unknown, fallback: string): string {
+  if (!error) return fallback;
+  if (typeof error === 'string' && error.trim()) return error;
+  if (error instanceof Error && error.message) return error.message;
+  const message = (error as { message?: string })?.message;
+  if (typeof message === 'string' && message.trim()) return message;
+  return fallback;
+}
+
 export function getSupabaseClient(): SupabaseClient | null {
   if (client !== undefined) return client;
   if (!isSupabaseConfigured()) {
@@ -37,28 +61,129 @@ export function getSupabaseClient(): SupabaseClient | null {
   }
   try {
     client = createClient(envValue('VITE_SUPABASE_URL'), envValue('VITE_SUPABASE_ANON_KEY'), {
-      auth: { persistSession: false, autoRefreshToken: false },
+      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
     });
   } catch (error) {
-    lastError = error instanceof Error ? error.message : 'Could not start the Supabase client.';
+    lastError = extractErrorMessage(error, 'Could not start the Supabase client.');
     client = null;
   }
   return client;
 }
 
+async function loadProfile(user: User): Promise<CachedIdentity> {
+  const supabase = getSupabaseClient();
+  let role: UserRole = 'auditor';
+  let name = (user.user_metadata?.full_name as string | undefined) || user.email || 'Auditor';
+  if (supabase) {
+    const { data } = await supabase
+      .from('profiles')
+      .select('email, full_name, role')
+      .eq('id', user.id)
+      .maybeSingle();
+    if (data?.role === 'admin' || data?.role === 'auditor') role = data.role;
+    if (data?.full_name) name = data.full_name;
+  }
+  const identity: CachedIdentity = {
+    userId: user.id,
+    email: user.email || '',
+    name,
+    role,
+    cachedAt: new Date().toISOString(),
+  };
+  cacheIdentity(identity);
+  return identity;
+}
+
+export async function restoreAuthSession(): Promise<CachedIdentity | null> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return readCachedIdentity();
+  const { data } = await supabase.auth.getSession();
+  if (data.session?.user) {
+    try {
+      return await loadProfile(data.session.user);
+    } catch {
+      return readCachedIdentity();
+    }
+  }
+  if (!navigator.onLine) return readCachedIdentity();
+  clearCachedIdentity();
+  return null;
+}
+
+export async function signInWithPassword(email: string, password: string): Promise<CachedIdentity> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cloud keys are not configured on this build.');
+  const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+  if (error) throw new Error(extractErrorMessage(error, 'Sign in failed.'));
+  if (!data.user) throw new Error('Sign in failed.');
+  const identity = await loadProfile(data.user);
+  await emit();
+  return identity;
+}
+
+export async function signOut(): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (supabase) await supabase.auth.signOut();
+  clearCachedIdentity();
+  await emit();
+}
+
+function formatSyncTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString('en-ZA', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 async function currentSnapshot(): Promise<SyncSnapshot> {
   const queued = (await auditRepository.listSyncQueue()).length;
   const configured = isSupabaseConfigured();
-  let status: SyncStatusLabel = 'Local Only';
-  if (configured && syncing) status = 'Syncing';
-  else if (configured && queued > 0) status = 'Offline Queue';
-  else if (configured) status = 'Synced';
+  const identity = readCachedIdentity();
+  const signedIn = Boolean(identity);
+  const lastSyncedAt = localStorage.getItem(LAST_SYNC_KEY);
+  let status: SyncStatusLabel = 'Local Only (No Cloud Keys)';
+  let statusText = 'Local Only (No Cloud Keys)';
+
+  if (!configured) {
+    status = 'Local Only (No Cloud Keys)';
+    statusText = 'Local Only (No Cloud Keys)';
+  } else if (!signedIn) {
+    status = 'Sign in to sync';
+    statusText = 'Sign in to sync';
+  } else if (syncing) {
+    status = 'Syncing...';
+    statusText = 'Syncing...';
+  } else if (lastError) {
+    status = 'Sync Error';
+    statusText = `Sync Error: ${lastError}`;
+  } else if (!navigator.onLine) {
+    status = 'Offline (Saved locally)';
+    statusText = `Offline (Saved locally — ${queued} pending)`;
+  } else if (!lastSyncedAt) {
+    status = 'Sign in to sync';
+    statusText = signedIn ? 'Signed in. Sync has not completed yet.' : 'Sign in to sync';
+  } else if (queued > 0) {
+    status = 'Offline (Saved locally)';
+    statusText = `Offline (Saved locally — ${queued} pending)`;
+  } else {
+    status = 'Synced';
+    statusText = `Synced ✓ ${formatSyncTime(lastSyncedAt)}`;
+  }
+
   return {
     configured,
+    signedIn,
     status,
+    statusText,
     queued,
-    lastSyncedAt: localStorage.getItem(LAST_SYNC_KEY),
+    lastSyncedAt,
     lastError,
+    identity,
   };
 }
 
@@ -91,6 +216,15 @@ function auditRow(bundle: AuditBundle) {
     section_deduction_overrides: bundle.audit.sectionDeductionOverrides,
     created_at: bundle.audit.createdAt,
     updated_at: bundle.audit.updatedAt,
+    is_archived: bundle.audit.isArchived,
+    locked_at: bundle.audit.lockedAt || null,
+    locked_by: bundle.audit.lockedBy || null,
+    created_by_user_id: bundle.audit.createdByUserId || null,
+    updated_by_user_id: bundle.audit.updatedByUserId || null,
+    created_by_email: bundle.audit.createdByEmail,
+    updated_by_email: bundle.audit.updatedByEmail,
+    created_by_name: bundle.audit.createdByName,
+    updated_by_name: bundle.audit.updatedByName,
   };
 }
 
@@ -109,6 +243,10 @@ async function pushBundle(supabase: SupabaseClient, bundle: AuditBundle): Promis
         details: response.details,
         recommendation: response.recommendation,
         updated_at: response.updatedAt,
+        details_from_qr: response.detailsFromQr,
+        updated_by_user_id: response.updatedByUserId || null,
+        updated_by_email: response.updatedByEmail,
+        updated_by_name: response.updatedByName,
       })),
     );
     if (error) throw error;
@@ -156,10 +294,12 @@ async function pushBundle(supabase: SupabaseClient, bundle: AuditBundle): Promis
 
   for (const photo of bundle.photos) {
     const path = `${photo.auditId}/${photo.id}-${photo.filename}`;
-    const { error: uploadError } = await supabase.storage
-      .from('audit-photos')
-      .upload(path, photo.blob, { upsert: true, contentType: photo.mimeType });
-    if (uploadError) throw uploadError;
+    if (!photo.syncedAt) {
+      const { error: uploadError } = await supabase.storage
+        .from('audit-photos')
+        .upload(path, photo.blob, { upsert: true, contentType: photo.mimeType });
+      if (uploadError) throw uploadError;
+    }
     const { error } = await supabase.from('audit_photos').upsert({
       id: photo.id,
       audit_id: photo.auditId,
@@ -169,7 +309,106 @@ async function pushBundle(supabase: SupabaseClient, bundle: AuditBundle): Promis
       mime_type: photo.mimeType,
       storage_path: path,
       created_at: photo.createdAt,
+      created_by_user_id: photo.createdByUserId || null,
+      created_by_email: photo.createdByEmail,
+      created_by_name: photo.createdByName,
     });
+    if (error) throw error;
+    if (!photo.syncedAt) {
+      await auditRepository.markPhotoSynced(photo.id, new Date().toISOString());
+    }
+  }
+
+  for (const attachment of bundle.docAttachments) {
+    const path = `${attachment.auditId}/${attachment.id}-${attachment.filename}`;
+    if (!attachment.syncedAt) {
+      const { error: uploadError } = await supabase.storage
+        .from('audit-docs')
+        .upload(path, attachment.blob, { upsert: true, contentType: attachment.mimeType });
+      if (uploadError) throw uploadError;
+    }
+    const { error } = await supabase.from('doc_attachments').upsert({
+      id: attachment.id,
+      audit_id: attachment.auditId,
+      documentation_item_id: attachment.documentationItemId,
+      filename: attachment.filename,
+      mime_type: attachment.mimeType,
+      storage_path: path,
+      created_at: attachment.createdAt,
+    });
+    if (error) throw error;
+    if (!attachment.syncedAt) {
+      await auditRepository.markAttachmentSynced(attachment.id, new Date().toISOString());
+    }
+  }
+}
+
+async function pushLogsAndIssues(supabase: SupabaseClient): Promise<void> {
+  const logs = await auditRepository.listAuditLogs();
+  if (logs.length) {
+    const { error } = await supabase.from('audit_logs').upsert(
+      logs.map((entry) => ({
+        id: entry.id,
+        audit_id: entry.auditId,
+        action: entry.action,
+        detail: entry.detail,
+        reason: entry.reason,
+        created_at: entry.createdAt,
+        user_id: entry.userId || null,
+        email: entry.email,
+        name: entry.name,
+      })),
+      { onConflict: 'id', ignoreDuplicates: true },
+    );
+    if (error) throw error;
+  }
+
+  const reports = await auditRepository.listIssueReports();
+  for (const report of reports) {
+    if (report.syncedAt) continue;
+    let screenshotPath = '';
+    if (report.screenshotBlob) {
+      screenshotPath = `${report.id}-${report.screenshotName || 'screenshot'}`;
+      const { error: uploadError } = await supabase.storage
+        .from('issue-screenshots')
+        .upload(screenshotPath, report.screenshotBlob, {
+          upsert: true,
+          contentType: report.screenshotMimeType || 'image/jpeg',
+        });
+      if (uploadError) throw uploadError;
+    }
+    const { error } = await supabase.from('issue_reports').upsert({
+      id: report.id,
+      category: report.category,
+      trying_to_do: report.tryingToDo,
+      happened_instead: report.happenedInstead,
+      screenshot_path: screenshotPath,
+      route: report.route,
+      centre_name: report.centreName,
+      audit_id: report.auditId,
+      item_number: report.itemNumber,
+      online: report.online,
+      app_version: report.appVersion,
+      user_agent: report.userAgent,
+      created_at: report.createdAt,
+      created_by_user_id: report.createdByUserId || null,
+      created_by_email: report.createdByEmail,
+      created_by_name: report.createdByName,
+    });
+    if (error) throw error;
+    await auditRepository.markIssueSynced(report.id, new Date().toISOString());
+  }
+}
+
+async function pushDeletions(supabase: SupabaseClient): Promise<void> {
+  const queue = await auditRepository.listSyncQueue();
+  const deletedAuditIds = queue
+    .filter((item) => item.entity === 'audits')
+    .map((item) => item.entityId);
+  for (const auditId of deletedAuditIds) {
+    const local = await auditRepository.getAudit(auditId);
+    if (local) continue;
+    const { error } = await supabase.from('audits').delete().eq('id', auditId);
     if (error) throw error;
   }
 }
@@ -181,8 +420,14 @@ export async function syncNow(): Promise<SyncSnapshot> {
     await emit();
     return currentSnapshot();
   }
+  const identity = (await restoreAuthSession()) ?? readCachedIdentity();
+  if (!identity) {
+    lastError = '';
+    await emit();
+    return currentSnapshot();
+  }
   if (!navigator.onLine) {
-    lastError = 'This device is offline. Changes stay in the local queue.';
+    lastError = '';
     await emit();
     return currentSnapshot();
   }
@@ -196,16 +441,19 @@ export async function syncNow(): Promise<SyncSnapshot> {
     );
     if (centreError) throw centreError;
 
+    await pushDeletions(supabase);
+
     const audits = await auditRepository.listAudits();
     for (const audit of audits) {
       const bundle = await auditRepository.getBundle(audit.id);
       if (bundle) await pushBundle(supabase, bundle);
     }
+    await pushLogsAndIssues(supabase);
     const queue = await auditRepository.listSyncQueue();
     await auditRepository.clearSyncQueue(queue.map((item) => item.id));
     localStorage.setItem(LAST_SYNC_KEY, new Date().toISOString());
   } catch (error) {
-    lastError = error instanceof Error ? error.message : 'Sync failed. Local audits are unchanged.';
+    lastError = extractErrorMessage(error, 'Sync failed. Local audits are unchanged.');
   } finally {
     syncing = false;
     await emit();
@@ -214,6 +462,15 @@ export async function syncNow(): Promise<SyncSnapshot> {
 }
 
 export function startBackgroundSync(): void {
+  if (!authReady) {
+    authReady = restoreAuthSession().then(() => undefined);
+  }
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    supabase.auth.onAuthStateChange(() => {
+      void restoreAuthSession().then(() => emit());
+    });
+  }
   if (!isSupabaseConfigured()) return;
   const run = () => {
     void syncNow();

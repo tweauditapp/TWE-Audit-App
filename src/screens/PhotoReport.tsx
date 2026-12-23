@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell';
+import { AuditStickyHeader } from '../components/AuditStickyHeader';
 import { CHECKLIST_SECTIONS, ITEM_BY_NUMBER } from '../data/checklist';
 import { isoToDisplay } from '../lib/dates';
+import { scoreAudit } from '../lib/scoring';
 import { auditRepository } from '../storage/indexedDbRepository';
 import type { AuditBundle, PhotoRecord } from '../types';
 
@@ -29,6 +31,7 @@ export function PhotoReport() {
       subtitle={bundle.audit.centreName}
       backTo={`/audits/${bundle.audit.id}/review`}
       backLabel="Review"
+      centreName={bundle.audit.centreName}
       actions={
         <button
           type="button"
@@ -39,9 +42,16 @@ export function PhotoReport() {
         </button>
       }
     >
+      <div className="print:hidden">
+        <AuditStickyHeader
+          audit={bundle.audit}
+          score={scoreAudit(bundle.audit, bundle.responses, bundle.photos)}
+          backTo={`/audits/${bundle.audit.id}/review`}
+        />
+      </div>
       <div className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-line print:shadow-none print:ring-0">
         <img src="/twe-logo.png" alt="The Work Expert" className="h-12 w-auto" />
-        <h1 className="mt-3 text-2xl font-bold text-navy">Photo evidence pack</h1>
+        <h2 className="mt-3 text-2xl font-bold text-navy">Photo evidence pack</h2>
         <p className="mt-1 text-sm text-muted">
           {bundle.audit.centreName} · {isoToDisplay(bundle.audit.auditDate)} · Doc {bundle.audit.documentNumber}
         </p>

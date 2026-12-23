@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { subscribeSync, syncNow, type SyncSnapshot } from '../lib/supabaseSync';
+import { AuthModal } from './AuthModal';
 
 export function SyncSettings({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [snapshot, setSnapshot] = useState<SyncSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
 
   useEffect(() => subscribeSync(setSnapshot), []);
 
@@ -16,7 +18,7 @@ export function SyncSettings({ open, onClose }: { open: boolean; onClose: () => 
           <div>
             <h2 className="text-lg font-semibold text-navy">Settings and sync</h2>
             <p className="mt-1 text-sm text-muted">
-              Audits stay on this device in IndexedDB. Cloud sync runs only after Supabase is configured.
+              Audits stay on this device first. Cloud sync runs only after an invited auditor signs in.
             </p>
           </div>
           <button type="button" onClick={onClose} className="min-h-11 rounded-lg border border-line px-3 text-sm font-semibold">
@@ -25,29 +27,39 @@ export function SyncSettings({ open, onClose }: { open: boolean; onClose: () => 
         </div>
         <div className="mt-4 rounded-xl bg-slate-bg p-3">
           <p className="text-xs font-semibold uppercase tracking-wide text-muted">Sync status</p>
-          <p className="mt-1 text-lg font-semibold text-navy">{snapshot?.status ?? 'Local Only'}</p>
+          <p className="mt-1 text-lg font-semibold text-navy">{snapshot?.statusText ?? 'Local Only (No Cloud Keys)'}</p>
           <p className="mt-1 text-sm text-muted">
-            {snapshot?.configured
-              ? `${snapshot.queued} change${snapshot.queued === 1 ? '' : 's'} waiting in the offline queue.`
-              : 'Local Only. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY when the cloud project is ready.'}
+            {snapshot?.queued ?? 0} change{(snapshot?.queued ?? 0) === 1 ? '' : 's'} waiting in the offline queue.
           </p>
-          {snapshot?.lastSyncedAt ? (
-            <p className="mt-1 text-xs text-muted">Last sync: {new Date(snapshot.lastSyncedAt).toLocaleString('en-ZA')}</p>
+          {snapshot?.identity ? (
+            <p className="mt-1 text-sm">
+              Signed in as {snapshot.identity.name}
+              {snapshot.identity.role === 'admin' ? ' · Admin mode' : ''}
+            </p>
           ) : null}
-          {snapshot?.lastError ? <p className="mt-2 text-sm font-medium text-maroon">{snapshot.lastError}</p> : null}
         </div>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => {
-            setBusy(true);
-            void syncNow().finally(() => setBusy(false));
-          }}
-          className="mt-4 min-h-12 w-full rounded-xl bg-teal text-sm font-semibold text-white disabled:opacity-50"
-        >
-          {busy ? 'Syncing...' : 'Sync Now'}
-        </button>
+        <div className="mt-4 grid gap-2">
+          <button
+            type="button"
+            onClick={() => setAuthOpen(true)}
+            className="min-h-12 rounded-xl border border-line text-sm font-semibold"
+          >
+            {snapshot?.signedIn ? 'Account' : 'Sign in'}
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              void syncNow().finally(() => setBusy(false));
+            }}
+            className="min-h-12 rounded-xl bg-teal text-sm font-semibold text-white disabled:opacity-50"
+          >
+            {busy ? 'Syncing...' : 'Sync Now'}
+          </button>
+        </div>
       </div>
+      <AuthModal open={authOpen} onClose={() => setAuthOpen(false)} />
     </div>
   );
 }

@@ -6,8 +6,8 @@ import {
   PENALTIES,
   RISK_CONTROLS,
 } from '../data/checklist';
-import { QR_CATEGORIES, qrCompliance, qrSummaryForItem, qrTotalScore } from '../data/qr';
-import { isoToDisplay } from '../lib/dates';
+import { QR_CATEGORIES, qrSummaryForItem } from '../data/qr';
+import { isoToDisplay, yearOf } from '../lib/dates';
 import { scoreAudit } from '../lib/scoring';
 import type { AuditBundle, ItemResponse } from '../types';
 
@@ -56,7 +56,8 @@ export async function buildAuditWorkbook(bundle: AuditBundle): Promise<ExcelJS.W
   workbook.created = new Date();
   workbook.modified = new Date();
 
-  const sheet = workbook.addWorksheet('RFA Centre Audit Report 2027', {
+  const reportYear = yearOf(bundle.audit.auditDate) || '2027';
+  const sheet = workbook.addWorksheet(`RFA Centre Audit Report ${reportYear}`, {
     pageSetup: {
       orientation: 'landscape',
       paperSize: 9,
@@ -148,6 +149,7 @@ export async function buildAuditWorkbook(bundle: AuditBundle): Promise<ExcelJS.W
     sheet.getRow(row).height = 24;
     row += 1;
 
+    const firstItemRow = row + 1;
     const headers = [
       'No.',
       'Items',
@@ -230,13 +232,19 @@ export async function buildAuditWorkbook(bundle: AuditBundle): Promise<ExcelJS.W
       row += 1;
     }
 
+    const lastItemRow = row - 1;
     const sectionScore = score.sections.find((entry) => entry.sectionId === section.id)!;
+    const deductionFormula = `MIN(10,COUNTIF(D${firstItemRow}:D${lastItemRow},"-1")+2*COUNTIF(D${firstItemRow}:D${lastItemRow},"-2"))`;
     sheet.mergeCells(`A${row}:B${row}`);
-    sheet.getCell(`A${row}`).value = `Score: (10 - ${sectionScore.deduction}) x ${section.weight} =`;
+    sheet.getCell(`A${row}`).value = sectionScore.deductionOverridden
+      ? `Score: (10 - ${sectionScore.deduction}) x ${section.weight} =`
+      : { formula: `"Score: (10 - "&${deductionFormula}&") x ${section.weight} ="` };
     sheet.getCell(`A${row}`).font = { name: 'Arial', size: 10, bold: true };
     sheet.getCell(`A${row}`).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: LIGHT_TEAL } };
     const scoreCell = sheet.getCell(`C${row}`);
-    scoreCell.value = sectionScore.weightedScore;
+    scoreCell.value = sectionScore.deductionOverridden
+      ? sectionScore.weightedScore
+      : { formula: `(10-${deductionFormula})*${section.weight}` };
     scoreCell.font = { name: 'Arial', size: 12, bold: true, color: { argb: NAVY } };
     scoreCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: LIGHT_TEAL } };
     scoreCell.alignment = { horizontal: 'center' };
@@ -244,7 +252,7 @@ export async function buildAuditWorkbook(bundle: AuditBundle): Promise<ExcelJS.W
     sheet.mergeCells(`D${row}:F${row}`);
     sheet.getCell(`D${row}`).value = sectionScore.deductionOverridden
       ? `Section deduction overridden to ${sectionScore.deduction}.`
-      : `Automatic deduction from -1 and -2 penalties: ${sectionScore.autoDeduction}.`;
+      : { formula: `"Automatic deduction from -1 and -2 penalties: "&${deductionFormula}&"."` };
     sheet.getCell(`D${row}`).font = { name: 'Arial', size: 9, italic: true, color: { argb: 'FF5B6775' } };
     row += 1;
 
@@ -350,13 +358,13 @@ export async function buildAuditWorkbook(bundle: AuditBundle): Promise<ExcelJS.W
     const excelRow = 3 + index;
     qrSheet.getCell(excelRow, 1).value = category.label;
     qrSheet.getCell(excelRow, 2).value = result?.requiringAttention ?? 0;
-    qrSheet.getCell(excelRow, 3).value = result ? qrCompliance(result) / 100 : 0;
+    qrSheet.getCell(excelRow, 3).value = { formula: `IF(D${excelRow}>0,(D${excelRow}-B${excelRow})/D${excelRow},0)` };
     qrSheet.getCell(excelRow, 3).numFmt = '0.0%';
     qrSheet.getCell(excelRow, 4).value = result?.casesReviewed ?? 50;
   });
   qrSheet.getCell('A9').value = 'Quality Review Outcomes :';
   qrSheet.getCell('B9').value = 'Total score:';
-  qrSheet.getCell('C9').value = bundle.qrReview ? qrTotalScore(bundle.qrReview) / 100 : 0;
+  qrSheet.getCell('C9').value = { formula: 'AVERAGE(C3:C8)' };
   qrSheet.getCell('C9').numFmt = '0.0%';
   qrSheet.getCell('A11').value = 'GENERAL FEEDBACK';
   qrSheet.getCell('A11').font = { name: 'Arial', size: 12, bold: true, color: { argb: NAVY } };

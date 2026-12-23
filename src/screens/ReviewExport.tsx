@@ -1,20 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell';
-import { AuditNav } from '../components/AuditNav';
+import { AuditStickyHeader } from '../components/AuditStickyHeader';
+import { DateField } from '../components/DateField';
+import { GuidedSteps } from '../components/GuidedSteps';
+import { LockBanner } from '../components/LockBanner';
 import { ScoreCard } from '../components/ScoreCard';
 import { TrendCharts } from '../components/TrendCharts';
 import { CHECKLIST_SECTIONS, ITEM_BY_NUMBER, type SectionId } from '../data/checklist';
-import { excelFilename, exportAuditExcel } from '../export/excelExport';
-import { exportPhotoZip, photoZipFilename } from '../export/photoExport';
-import { exportWordSummary, wordFilename } from '../export/wordExport';
-import { addMonthsIso, isoToDisplay, nowIso } from '../lib/dates';
-import { followUpIntervalMonths } from '../lib/followUp';
+import { guidedStepState } from '../lib/auditProgress';
+import { isoToDisplay, nowIso } from '../lib/dates';
+import { recalculateFollowUpSchedule } from '../lib/followUp';
 import { listCentreHistory, type CentreAuditPoint } from '../lib/history';
 import { downloadBlob } from '../lib/images';
 import { isFlagged, scoreAudit, type AuditScore } from '../lib/scoring';
 import { auditRepository } from '../storage/indexedDbRepository';
 import type { AuditBundle } from '../types';
+import { isAuditLocked } from '../types';
 
 export function ReviewExport() {
   const { auditId } = useParams();
@@ -40,7 +42,7 @@ export function ReviewExport() {
   }, [bundle]);
 
   async function overrideDeduction(sectionId: SectionId, value: string) {
-    if (!bundle) return;
+    if (!bundle || isAuditLocked(bundle.audit)) return;
     const parsed = Number(value);
     const overrides = { ...bundle.audit.sectionDeductionOverrides };
     if (value === '' || Number.isNaN(parsed)) {
@@ -54,14 +56,26 @@ export function ReviewExport() {
       updatedAt: nowIso(),
     };
     await auditRepository.saveAudit(audit);
-    setBundle({ ...bundle, audit });
+    if (bundle.followUp) {
+      const nextScore = scoreAudit(audit, bundle.responses, bundle.photos);
+      await auditRepository.saveFollowUp(recalculateFollowUpSchedule(bundle.followUp, nextScore.percent));
+    }
+    await load();
   }
 
   async function markStatus(status: AuditBundle['audit']['status']) {
     if (!bundle) return;
+    if (isAuditLocked(bundle.audit) && (status === 'Completed' || status === 'Exported')) {
+      setMessage('This audit is already locked.');
+      return;
+    }
+    if (isAuditLocked(bundle.audit) && status !== 'Completed' && status !== 'Exported') {
+      setMessage('Reopen the audit with a written reason before changing its status.');
+      return;
+    }
     const audit = { ...bundle.audit, status, updatedAt: nowIso() };
     await auditRepository.saveAudit(audit);
-    setBundle({ ...bundle, audit });
+    await load();
   }
 
   async function onExportExcel() {
@@ -69,9 +83,12 @@ export function ReviewExport() {
     setBusy('excel');
     setMessage('');
     try {
+      const { excelFilename, exportAuditExcel } = await import('../export/excelExport');
       const blob = await exportAuditExcel(bundle);
       downloadBlob(blob, excelFilename(bundle));
-      await markStatus('Exported');
+      if (!isAuditLocked(bundle.audit) && score && score.unanswered.length === 0) {
+        await markStatus('Exported');
+      }
       setMessage('Excel report downloaded. The file stays editable.');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Excel export failed.');
@@ -85,6 +102,7 @@ export function ReviewExport() {
     setBusy('word');
     setMessage('');
     try {
+      const { exportWordSummary, wordFilename } = await import('../export/wordExport');
       const blob = await exportWordSummary(bundle);
       downloadBlob(blob, wordFilename(bundle));
       setMessage('Word executive summary downloaded. The file stays editable.');
@@ -96,25 +114,18 @@ export function ReviewExport() {
   }
 
   async function saveSummaryFields(patch: Partial<AuditBundle['audit']>) {
-    if (!bundle) return;
+    if (!bundle || isAuditLocked(bundle.audit)) return;
     const audit = { ...bundle.audit, ...patch, updatedAt: nowIso() };
     await auditRepository.saveAudit(audit);
     setBundle({ ...bundle, audit });
   }
 
   async function saveDueDate(iso: string) {
-    if (!bundle?.followUp) return;
-    const currentScore = scoreAudit(bundle.audit, bundle.responses, bundle.photos);
-    const interval = followUpIntervalMonths(currentScore.percent);
-    const followUp = {
-      ...bundle.followUp,
-      actionPlanDueDate: iso,
-      meetings: bundle.followUp.meetings.map((meeting, index) => ({
-        ...meeting,
-        date: addMonthsIso(iso, interval * (index + 1)),
-      })),
-      updatedAt: nowIso(),
-    };
+    if (!bundle?.followUp || !score || isAuditLocked(bundle.audit)) return;
+    const followUp = recalculateFollowUpSchedule(
+      { ...bundle.followUp, actionPlanDueDate: iso, updatedAt: nowIso() },
+      score.scoreState === 'unscored' ? 79 : score.percent,
+    );
     await auditRepository.saveFollowUp(followUp);
     setBundle({ ...bundle, followUp });
   }
@@ -124,6 +135,7 @@ export function ReviewExport() {
     setBusy('zip');
     setMessage('');
     try {
+      const { exportPhotoZip, photoZipFilename } = await import('../export/photoExport');
       const blob = await exportPhotoZip(bundle);
       downloadBlob(blob, photoZipFilename(bundle));
       setMessage('Photo evidence ZIP downloaded.');
@@ -142,6 +154,7 @@ export function ReviewExport() {
     );
   }
 
+  const locked = isAuditLocked(bundle.audit);
   const findings = bundle.responses
     .filter((response) => isFlagged(response))
     .sort((a, b) => a.itemNumber - b.itemNumber);
@@ -152,8 +165,11 @@ export function ReviewExport() {
       subtitle={`${bundle.audit.centreName} · ${isoToDisplay(bundle.audit.auditDate)}`}
       backTo={`/audits/${bundle.audit.id}`}
       backLabel="Overview"
+      centreName={bundle.audit.centreName}
     >
-      <AuditNav auditId={bundle.audit.id} current="/review" />
+      <AuditStickyHeader audit={bundle.audit} score={score} backTo={`/audits/${bundle.audit.id}`} />
+      <GuidedSteps auditId={bundle.audit.id} current="/review" completed={guidedStepState(bundle)} />
+      <LockBanner audit={bundle.audit} onUnlocked={() => void load()} />
       <ScoreCard score={score} />
 
       <section className="mt-4 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-line">
@@ -163,6 +179,7 @@ export function ReviewExport() {
             Prepared for
             <input
               value={bundle.audit.preparedFor}
+              disabled={locked}
               onChange={(event) => void saveSummaryFields({ preparedFor: event.target.value })}
               className="min-h-12 rounded-xl border border-line px-3 font-normal"
             />
@@ -171,19 +188,17 @@ export function ReviewExport() {
             TWE sign-off names
             <input
               value={bundle.audit.signOffNames}
+              disabled={locked}
               onChange={(event) => void saveSummaryFields({ signOffNames: event.target.value })}
               className="min-h-12 rounded-xl border border-line px-3 font-normal"
             />
           </label>
-          <label className="grid gap-1 text-sm font-medium">
-            Action plan due date
-            <input
-              type="date"
-              value={bundle.followUp?.actionPlanDueDate ?? ''}
-              onChange={(event) => void saveDueDate(event.target.value)}
-              className="min-h-12 rounded-xl border border-line px-3 font-normal"
-            />
-          </label>
+          <DateField
+            label="Action plan due date"
+            value={bundle.followUp?.actionPlanDueDate ?? ''}
+            disabled={locked}
+            onChange={(iso) => void saveDueDate(iso)}
+          />
         </div>
       </section>
 
@@ -236,7 +251,7 @@ export function ReviewExport() {
                     {section.id}. {section.name}
                   </p>
                   <p className="text-sm text-muted">
-                    Auto {sectionScore.autoDeduction} · score {sectionScore.weightedScore}/{section.maxScore}
+                    Auto {sectionScore.autoDeduction} · score {sectionScore.weightedScore}/{sectionScore.maxScore}
                   </p>
                 </div>
                 <label className="flex items-center gap-2 text-sm">
@@ -245,9 +260,8 @@ export function ReviewExport() {
                     type="number"
                     min={0}
                     max={10}
-                    value={
-                      bundle.audit.sectionDeductionOverrides[section.id] ?? ''
-                    }
+                    disabled={locked}
+                    value={bundle.audit.sectionDeductionOverrides[section.id] ?? ''}
                     placeholder={String(sectionScore.autoDeduction)}
                     onChange={(event) => void overrideDeduction(section.id, event.target.value)}
                     className="min-h-11 w-20 rounded-lg border border-line px-2"
@@ -292,7 +306,7 @@ export function ReviewExport() {
       </section>
 
       <section className="mt-4 grid gap-3 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-line">
-        <h2 className="font-semibold text-navy">Export</h2>
+        <h2 className="font-semibold text-navy">Export and finalise</h2>
         <button
           type="button"
           disabled={busy !== ''}
@@ -325,10 +339,11 @@ export function ReviewExport() {
         </button>
         <button
           type="button"
-          onClick={() => void markStatus(score.unanswered.length ? 'Draft' : 'Completed')}
-          className="min-h-12 rounded-xl border border-line text-sm font-semibold"
+          disabled={locked}
+          onClick={() => void markStatus(score.unanswered.length ? 'In Progress' : 'Completed')}
+          className="min-h-12 rounded-xl border border-line text-sm font-semibold disabled:opacity-50"
         >
-          Mark as {score.unanswered.length ? 'Draft' : 'Completed'}
+          Mark as {score.unanswered.length ? 'In Progress' : 'Completed / Finalised'}
         </button>
         {message ? <p className="text-sm font-medium text-teal-dark">{message}</p> : null}
       </section>
