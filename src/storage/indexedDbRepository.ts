@@ -74,6 +74,146 @@ class TweAuditDatabase extends Dexie {
 
 const db = new TweAuditDatabase();
 
+/**
+ * iOS Safari (WebKit) can throw "Error preparing Blob/File data to be stored in object store"
+ * when a Blob or File is written into IndexedDB. So on disk we keep the bytes as an
+ * ArrayBuffer (blobData) plus the MIME type (blobType), and never store the Blob itself.
+ * On read we rebuild the Blob, so the rest of the app keeps using record.blob unchanged.
+ * Records written earlier by Chrome/desktop that still hold a Blob are read as they are.
+ */
+interface StoredBytes {
+  blobData?: ArrayBuffer | Uint8Array;
+  blobType?: string;
+}
+
+type StoredPhoto = Omit<PhotoRecord, 'blob'> & StoredBytes & { blob?: Blob };
+type StoredAttachment = Omit<DocAttachment, 'blob'> & StoredBytes & { blob?: Blob };
+type StoredIssueReport = Omit<IssueReport, 'screenshotBlob'> & {
+  screenshotBlob?: Blob | null;
+  screenshotBlobData?: ArrayBuffer | Uint8Array;
+  screenshotBlobType?: string;
+};
+
+function isBlobLike(value: unknown): value is Blob {
+  return typeof Blob !== 'undefined' && value instanceof Blob;
+}
+
+async function toBytes(blob: Blob): Promise<ArrayBuffer> {
+  if (typeof blob.arrayBuffer === 'function') return blob.arrayBuffer();
+  // Very old Safari fallback.
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () => reject(reader.error ?? new Error('Could not read the file.'));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+function rebuildBlob(
+  blob: Blob | null | undefined,
+  data: ArrayBuffer | Uint8Array | undefined,
+  type: string | undefined,
+  fallbackType: string | undefined,
+): Blob | null {
+  if (isBlobLike(blob)) return blob;
+  if (data) {
+    const part = data instanceof Uint8Array ? (data.slice().buffer as ArrayBuffer) : data;
+    return new Blob([part], { type: type || fallbackType || 'application/octet-stream' });
+  }
+  if (blob) return blob as Blob;
+  return null;
+}
+
+// All three converters read the file bytes BEFORE any Dexie transaction starts.
+async function photoToStored(photo: PhotoRecord): Promise<StoredPhoto> {
+  const normalized = normalizePhoto(photo);
+  const source = normalized as StoredPhoto;
+  const { blob, blobData: existingData, blobType: existingType, ...rest } = source;
+  let blobData: ArrayBuffer | Uint8Array;
+  let blobType: string;
+  if (isBlobLike(blob)) {
+    blobData = await toBytes(blob);
+    blobType = blob.type || normalized.mimeType || 'image/jpeg';
+  } else if (existingData) {
+    blobData = existingData;
+    blobType = existingType || normalized.mimeType || 'image/jpeg';
+  } else {
+    blobData = new ArrayBuffer(0);
+    blobType = normalized.mimeType || 'image/jpeg';
+  }
+  return { ...rest, blobData, blobType };
+}
+
+function photoFromStored(record: StoredPhoto): PhotoRecord {
+  const { blob, blobData, blobType, ...rest } = record;
+  const rebuilt = rebuildBlob(blob, blobData, blobType, record.mimeType || 'image/jpeg');
+  return normalizePhoto({
+    ...(rest as Omit<PhotoRecord, 'blob'>),
+    blob: rebuilt ?? new Blob([], { type: record.mimeType || 'image/jpeg' }),
+  });
+}
+
+async function attachmentToStored(attachment: DocAttachment): Promise<StoredAttachment> {
+  const normalized = normalizeAttachment(attachment);
+  const source = normalized as StoredAttachment;
+  const { blob, blobData: existingData, blobType: existingType, ...rest } = source;
+  let blobData: ArrayBuffer | Uint8Array;
+  let blobType: string;
+  if (isBlobLike(blob)) {
+    blobData = await toBytes(blob);
+    blobType = blob.type || normalized.mimeType || 'application/octet-stream';
+  } else if (existingData) {
+    blobData = existingData;
+    blobType = existingType || normalized.mimeType || 'application/octet-stream';
+  } else {
+    blobData = new ArrayBuffer(0);
+    blobType = normalized.mimeType || 'application/octet-stream';
+  }
+  return { ...rest, blobData, blobType };
+}
+
+function attachmentFromStored(record: StoredAttachment): DocAttachment {
+  const { blob, blobData, blobType, ...rest } = record;
+  const rebuilt = rebuildBlob(blob, blobData, blobType, record.mimeType || 'application/octet-stream');
+  return normalizeAttachment({
+    ...(rest as Omit<DocAttachment, 'blob'>),
+    blob: rebuilt ?? new Blob([], { type: record.mimeType || 'application/octet-stream' }),
+  });
+}
+
+async function issueToStored(report: IssueReport): Promise<StoredIssueReport> {
+  const source = report as StoredIssueReport;
+  const { screenshotBlob, screenshotBlobData, screenshotBlobType, ...rest } = source;
+  if (isBlobLike(screenshotBlob)) {
+    return {
+      ...rest,
+      screenshotBlobData: await toBytes(screenshotBlob),
+      screenshotBlobType: screenshotBlob.type || report.screenshotMimeType || 'application/octet-stream',
+    };
+  }
+  if (screenshotBlobData) {
+    return {
+      ...rest,
+      screenshotBlobData,
+      screenshotBlobType: screenshotBlobType || report.screenshotMimeType || 'application/octet-stream',
+    };
+  }
+  return { ...rest };
+}
+
+function issueFromStored(record: StoredIssueReport): IssueReport {
+  const { screenshotBlob, screenshotBlobData, screenshotBlobType, ...rest } = record;
+  return {
+    ...(rest as Omit<IssueReport, 'screenshotBlob'>),
+    screenshotBlob: rebuildBlob(
+      screenshotBlob,
+      screenshotBlobData,
+      screenshotBlobType,
+      record.screenshotMimeType || 'application/octet-stream',
+    ),
+  };
+}
+
 async function enqueue(entity: string, entityId: string): Promise<void> {
   try {
     await db.syncQueue.put({
@@ -339,9 +479,9 @@ export class IndexedDbAuditRepository implements AuditRepository {
   }
 
   async listPhotos(auditId: string): Promise<PhotoRecord[]> {
-    const photos = await db.photos.where('auditId').equals(auditId).toArray();
+    const photos = (await db.photos.where('auditId').equals(auditId).toArray()) as unknown as StoredPhoto[];
     return photos
-      .map(normalizePhoto)
+      .map(photoFromStored)
       .sort((a, b) => a.itemNumber - b.itemNumber || a.createdAt.localeCompare(b.createdAt));
   }
 
@@ -354,7 +494,8 @@ export class IndexedDbAuditRepository implements AuditRepository {
       createdByEmail: photo.createdByEmail || actor.email,
       createdByName: photo.createdByName || actor.name,
     });
-    await db.photos.put(next);
+    const stored = await photoToStored(next);
+    await db.photos.put(stored as unknown as PhotoRecord);
     await enqueue('audit_photos', next.id);
     await writeLog(next.auditId, 'photo', `Photo ${next.filename} saved for item ${next.itemNumber}.`);
   }
@@ -369,6 +510,9 @@ export class IndexedDbAuditRepository implements AuditRepository {
 
   async replaceBundle(bundle: AuditBundle): Promise<void> {
     const audit = stampAudit(bundle.audit);
+    // Convert file bytes before the transaction opens (awaiting non-IndexedDB work inside it closes it).
+    const storedPhotos = await Promise.all(bundle.photos.map(photoToStored));
+    const storedAttachments = await Promise.all((bundle.docAttachments ?? []).map(attachmentToStored));
     await db.transaction(
       'rw',
       [
@@ -389,12 +533,12 @@ export class IndexedDbAuditRepository implements AuditRepository {
         await db.qrReviews.delete(audit.id);
         await db.followUps.where('auditId').equals(audit.id).delete();
         if (bundle.responses.length) await db.responses.bulkPut(bundle.responses.map(normalizeResponse));
-        if (bundle.photos.length) await db.photos.bulkPut(bundle.photos.map(normalizePhoto));
+        if (storedPhotos.length) await db.photos.bulkPut(storedPhotos as unknown as PhotoRecord[]);
         if (bundle.documentationItems?.length) {
           await db.documentationItems.bulkPut(bundle.documentationItems);
         }
         if (bundle.docAttachments?.length) {
-          await db.docAttachments.bulkPut(bundle.docAttachments.map(normalizeAttachment));
+          await db.docAttachments.bulkPut(storedAttachments as unknown as DocAttachment[]);
         }
         if (bundle.qrReview) await db.qrReviews.put(bundle.qrReview);
         if (bundle.followUp) await db.followUps.put(normalizeFollowUp(bundle.followUp));
@@ -424,13 +568,14 @@ export class IndexedDbAuditRepository implements AuditRepository {
   }
 
   async listDocAttachments(auditId: string): Promise<DocAttachment[]> {
-    const rows = await db.docAttachments.where('auditId').equals(auditId).toArray();
-    return rows.map(normalizeAttachment);
+    const rows = (await db.docAttachments.where('auditId').equals(auditId).toArray()) as unknown as StoredAttachment[];
+    return rows.map(attachmentFromStored);
   }
 
   async saveDocAttachment(attachment: DocAttachment): Promise<void> {
     await assertWritable(attachment.auditId);
-    await db.docAttachments.put(normalizeAttachment(attachment));
+    const stored = await attachmentToStored(attachment);
+    await db.docAttachments.put(stored as unknown as DocAttachment);
     await enqueue('doc_attachments', attachment.id);
   }
 
@@ -487,31 +632,35 @@ export class IndexedDbAuditRepository implements AuditRepository {
   }
 
   async listIssueReports(): Promise<IssueReport[]> {
-    const rows = await db.issueReports.toArray();
+    const rows = ((await db.issueReports.toArray()) as unknown as StoredIssueReport[]).map(issueFromStored);
     return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
   async saveIssueReport(report: IssueReport): Promise<void> {
-    await db.issueReports.put(report);
+    const stored = await issueToStored(report);
+    await db.issueReports.put(stored as unknown as IssueReport);
     await enqueue('issue_reports', report.id);
   }
 
   async markPhotoSynced(id: string, syncedAt: string): Promise<void> {
-    const photo = await db.photos.get(id);
+    const photo = (await db.photos.get(id)) as unknown as StoredPhoto | undefined;
     if (!photo) return;
-    await db.photos.put({ ...normalizePhoto(photo), syncedAt });
+    const stored = await photoToStored(photoFromStored(photo));
+    await db.photos.put({ ...stored, syncedAt } as unknown as PhotoRecord);
   }
 
   async markAttachmentSynced(id: string, syncedAt: string): Promise<void> {
-    const attachment = await db.docAttachments.get(id);
+    const attachment = (await db.docAttachments.get(id)) as unknown as StoredAttachment | undefined;
     if (!attachment) return;
-    await db.docAttachments.put({ ...normalizeAttachment(attachment), syncedAt });
+    const stored = await attachmentToStored(attachmentFromStored(attachment));
+    await db.docAttachments.put({ ...stored, syncedAt } as unknown as DocAttachment);
   }
 
   async markIssueSynced(id: string, syncedAt: string): Promise<void> {
-    const report = await db.issueReports.get(id);
+    const report = (await db.issueReports.get(id)) as unknown as StoredIssueReport | undefined;
     if (!report) return;
-    await db.issueReports.put({ ...report, syncedAt });
+    const stored = await issueToStored(issueFromStored(report));
+    await db.issueReports.put({ ...stored, syncedAt } as unknown as IssueReport);
   }
 }
 
