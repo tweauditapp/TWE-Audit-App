@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell';
 import { AuditStickyHeader } from '../components/AuditStickyHeader';
 import { GuidedSteps } from '../components/GuidedSteps';
+import { SopCue, StepFooter } from '../components/StepFlow';
 import { LockBanner } from '../components/LockBanner';
 import {
   QR_CATEGORIES,
@@ -113,6 +114,7 @@ export function QualityReview() {
       <AuditStickyHeader audit={bundle.audit} score={score} backTo={`/audits/${bundle.audit.id}`} />
       <GuidedSteps auditId={bundle.audit.id} current="/qr" completed={guidedStepState(bundle)} />
       <LockBanner audit={bundle.audit} onUnlocked={() => window.location.reload()} />
+      <SopCue step="qr" />
       <section className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-line">
         <label className="grid gap-1 text-sm font-medium">
           RFA date range
@@ -230,6 +232,10 @@ export function QualityReview() {
           );
         })}
       </div>
+      <StepFooter
+        previous={{ to: `/audits/${bundle.audit.id}/sections/I`, label: 'Previous: Section I · Audit Administration' }}
+        next={{ to: `/audits/${bundle.audit.id}/review`, label: 'Next: Step 5 · Review & Sign-Off' }}
+      />
     </AppShell>
   );
 }

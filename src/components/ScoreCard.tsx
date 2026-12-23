@@ -19,9 +19,11 @@ export function ScoreCard({ score }: { score: AuditScore }) {
           </p>
           <p className="mt-1 text-2xl font-bold text-navy sm:text-3xl">{scoreHeadline(score)}</p>
         </div>
-        <div className={`rounded-xl px-3 py-2 text-sm font-semibold ${badgeClass}`}>
-          {accreditationLabel(score)}
-        </div>
+        {score.scoreState !== 'unscored' ? (
+          <div className={`rounded-xl px-3 py-2 text-sm font-semibold ${badgeClass}`}>
+            {accreditationLabel(score)}
+          </div>
+        ) : null}
       </div>
       <div className="mt-4 grid gap-2 sm:grid-cols-2">
         <div className="rounded-xl bg-slate-bg px-3 py-2 text-sm">

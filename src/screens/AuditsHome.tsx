@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AppShell } from '../components/AppShell';
+import { resumePath } from '../lib/auditProgress';
 import { isoToDisplay, yearOf } from '../lib/dates';
 import { getPriorAudit, priorSubstandardMap } from '../lib/history';
 import { scoreAudit, scoreHeadline } from '../lib/scoring';
@@ -135,6 +136,11 @@ export function AuditsHome() {
     return <span className={`rounded-full px-2 py-1 text-xs font-semibold ${tone}`}>{row.headline}</span>;
   }
 
+  async function continueAudit(id: string) {
+    const bundle = await auditRepository.getBundle(id);
+    navigate(bundle ? resumePath(bundle) : '/audits/' + id);
+  }
+
   return (
     <AppShell
       title="RFA Centre audits"
@@ -144,7 +150,8 @@ export function AuditsHome() {
           to="/audits/new"
           className="inline-flex min-h-11 items-center rounded-lg bg-teal px-4 text-sm font-semibold text-white"
         >
-          + New Audit
+          <span className="md:hidden">+ New</span>
+          <span className="hidden md:inline">+ New Audit</span>
         </Link>
       }
     >
@@ -237,7 +244,7 @@ export function AuditsHome() {
                     <button
                       type="button"
                       className="mt-4 min-h-12 w-full rounded-xl bg-teal text-sm font-semibold text-white"
-                      onClick={() => navigate(`/audits/${row.audit.id}`)}
+                      onClick={() => void continueAudit(row.audit.id)}
                     >
                       Continue Audit
                     </button>

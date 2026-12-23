@@ -4,11 +4,13 @@ import { AppShell } from '../components/AppShell';
 import { AuditStickyHeader } from '../components/AuditStickyHeader';
 import { DateField } from '../components/DateField';
 import { GuidedSteps } from '../components/GuidedSteps';
+import { SopCue, StepFooter } from '../components/StepFlow';
 import { LockBanner } from '../components/LockBanner';
 import { ScoreCard } from '../components/ScoreCard';
 import { TrendCharts } from '../components/TrendCharts';
 import { CHECKLIST_SECTIONS, ITEM_BY_NUMBER, type SectionId } from '../data/checklist';
 import { guidedStepState } from '../lib/auditProgress';
+import { exportAuditBackup } from '../lib/backup';
 import { isoToDisplay, nowIso } from '../lib/dates';
 import { recalculateFollowUpSchedule } from '../lib/followUp';
 import { listCentreHistory, type CentreAuditPoint } from '../lib/history';
@@ -169,6 +171,7 @@ export function ReviewExport() {
     >
       <AuditStickyHeader audit={bundle.audit} score={score} backTo={`/audits/${bundle.audit.id}`} />
       <GuidedSteps auditId={bundle.audit.id} current="/review" completed={guidedStepState(bundle)} />
+      <SopCue step="review" />
       <LockBanner audit={bundle.audit} onUnlocked={() => void load()} />
       <ScoreCard score={score} />
 
@@ -345,8 +348,16 @@ export function ReviewExport() {
         >
           Mark as {score.unanswered.length ? 'In Progress' : 'Completed / Finalised'}
         </button>
+        <button
+          type="button"
+          onClick={() => void exportAuditBackup(bundle)}
+          className="min-h-12 rounded-xl border border-line text-sm font-semibold"
+        >
+          Download backup (JSON)
+        </button>
         {message ? <p className="text-sm font-medium text-teal-dark">{message}</p> : null}
       </section>
+      <StepFooter previous={{ to: `/audits/${bundle.audit.id}/qr`, label: 'Previous: Step 4 · QR Cases' }} />
     </AppShell>
   );
 }

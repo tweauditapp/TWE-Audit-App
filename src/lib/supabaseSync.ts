@@ -105,9 +105,9 @@ export async function restoreAuthSession(): Promise<CachedIdentity | null> {
       return readCachedIdentity();
     }
   }
-  if (!navigator.onLine) return readCachedIdentity();
-  clearCachedIdentity();
-  return null;
+  // No live session (offline, expired refresh while offline, or storage cleared by the browser).
+  // Keep the cached auditor signed in so site work is never blocked; only explicit Sign out clears it.
+  return readCachedIdentity();
 }
 
 export async function signInWithPassword(email: string, password: string): Promise<CachedIdentity> {
@@ -121,11 +121,34 @@ export async function signInWithPassword(email: string, password: string): Promi
   return identity;
 }
 
+export interface SignUpResult {
+  identity: CachedIdentity | null;
+  needsEmailConfirm: boolean;
+}
+
+export async function signUpWithPassword(email: string, password: string, fullName: string): Promise<SignUpResult> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cloud keys are not configured on this build.');
+  const { data, error } = await supabase.auth.signUp({
+    email: email.trim(),
+    password,
+    options: { data: { full_name: fullName.trim() } },
+  });
+  if (error) throw new Error(extractErrorMessage(error, 'Could not create the account.'));
+  if (data.session?.user) {
+    const identity = await loadProfile(data.session.user);
+    await emit();
+    return { identity, needsEmailConfirm: false };
+  }
+  return { identity: null, needsEmailConfirm: true };
+}
+
 export async function signOut(): Promise<void> {
   const supabase = getSupabaseClient();
   if (supabase) await supabase.auth.signOut();
   clearCachedIdentity();
   await emit();
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('twe-auth-changed'));
 }
 
 function formatSyncTime(iso: string): string {

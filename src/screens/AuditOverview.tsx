@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell';
 import { AuditStickyHeader } from '../components/AuditStickyHeader';
 import { GuidedSteps } from '../components/GuidedSteps';
+import { SopCue, StepFooter } from '../components/StepFlow';
 import { LockBanner } from '../components/LockBanner';
+import { PriorRedFlags } from '../components/PriorRedFlags';
 import { ScoreCard } from '../components/ScoreCard';
 import { TrendCharts } from '../components/TrendCharts';
-import { CHECKLIST_SECTIONS, ITEM_BY_NUMBER } from '../data/checklist';
+import { CHECKLIST_SECTIONS } from '../data/checklist';
 import { guidedStepState } from '../lib/auditProgress';
 import { isoToDisplay } from '../lib/dates';
 import { getPriorAudit, listCentreHistory, priorSubstandardMap, type CentreAuditPoint } from '../lib/history';
@@ -45,7 +47,6 @@ export function AuditOverview() {
   }
 
   const audit = bundle.audit;
-  const redFlagItems = [...priorFlags.keys()].sort((a, b) => a - b);
 
   return (
     <AppShell
@@ -54,26 +55,11 @@ export function AuditOverview() {
       backTo="/"
       backLabel="Home"
       centreName={audit.centreName}
-      actions={
-        <>
-          <Link
-            to={`/audits/${audit.id}/setup`}
-            className="inline-flex min-h-11 items-center rounded-lg bg-white/10 px-3 text-sm font-medium"
-          >
-            Setup
-          </Link>
-          <Link
-            to={`/audits/${audit.id}/review`}
-            className="inline-flex min-h-11 items-center rounded-lg bg-teal px-3 text-sm font-semibold"
-          >
-            Review
-          </Link>
-        </>
-      }
     >
       <AuditStickyHeader audit={audit} score={score} backTo="/" />
       <GuidedSteps auditId={audit.id} current="" completed={guidedStepState(bundle)} />
       <LockBanner audit={audit} onUnlocked={() => void load()} />
+      <SopCue step="overview" />
       {audit.isSample ? (
         <p className="mb-3 rounded-xl bg-maroon/10 px-3 py-2 text-sm font-medium text-maroon">
           Sample audit based on a completed Klerksdorp report. Use it to test every screen and export.
@@ -81,36 +67,7 @@ export function AuditOverview() {
       ) : null}
       <ScoreCard score={score} />
 
-      {redFlagItems.length ? (
-        <section className="mt-4 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-maroon">
-          <h2 className="font-semibold text-maroon">Red Flag (Prior Audit)</h2>
-          <p className="mt-1 text-sm text-muted">
-            These items were substandard on the previous audit for this centre. Recheck them on this visit.
-          </p>
-          <div className="mt-3 grid gap-2">
-            {redFlagItems.map((itemNumber) => {
-              const prior = priorFlags.get(itemNumber)!;
-              const item = ITEM_BY_NUMBER[itemNumber];
-              return (
-                <button
-                  key={itemNumber}
-                  type="button"
-                  onClick={() => navigate(`/audits/${audit.id}/sections/${item.sectionId}`)}
-                  className="rounded-xl border border-maroon/30 bg-maroon/5 p-3 text-left"
-                >
-                  <p className="text-sm font-semibold text-maroon">
-                    Item {itemNumber}: {item.title}
-                  </p>
-                  <p className="mt-1 text-sm">
-                    Last audit: {prior.riskControl || 'No risk'} · {prior.penalty || 'No penalty'}
-                  </p>
-                  <p className="mt-1 text-sm text-muted">{prior.details || 'No note recorded last time.'}</p>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      ) : null}
+      <PriorRedFlags auditId={audit.id} priorFlags={priorFlags} />
 
       <section className="mt-4 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-line">
         <h2 className="font-semibold text-navy">Year-on-year trends</h2>
@@ -171,6 +128,7 @@ export function AuditOverview() {
           );
         })}
       </div>
+      <StepFooter next={{ to: `/audits/${audit.id}/setup`, label: 'Start: Step 1 · Setup' }} />
     </AppShell>
   );
 }

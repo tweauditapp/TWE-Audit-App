@@ -32,17 +32,15 @@ export function PhotoReport() {
       backTo={`/audits/${bundle.audit.id}/review`}
       backLabel="Review"
       centreName={bundle.audit.centreName}
-      actions={
+    >
+      <div className="print:hidden">
         <button
           type="button"
           onClick={() => window.print()}
-          className="inline-flex min-h-11 items-center rounded-lg bg-teal px-3 text-sm font-semibold"
+          className="mb-3 inline-flex min-h-11 items-center rounded-lg bg-teal px-4 text-sm font-semibold text-white"
         >
           Print / PDF
         </button>
-      }
-    >
-      <div className="print:hidden">
         <AuditStickyHeader
           audit={bundle.audit}
           score={scoreAudit(bundle.audit, bundle.responses, bundle.photos)}

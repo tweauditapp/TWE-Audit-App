@@ -1,64 +1,71 @@
-import { Link } from 'react-router-dom';
-import { exportAuditBackup } from '../lib/backup';
-import { scoreHeadline, type AuditScore } from '../lib/scoring';
-import { auditRepository } from '../storage/indexedDbRepository';
+import { useLocation } from 'react-router-dom';
+import type { AuditScore } from '../lib/scoring';
 import type { AuditMeta } from '../types';
 
-function savedLabel(iso: string): string {
+function savedTime(iso: string): string {
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return 'Saved on device';
+  if (Number.isNaN(date.getTime())) return '';
   const hh = String(date.getHours()).padStart(2, '0');
   const mm = String(date.getMinutes()).padStart(2, '0');
-  return `Saved on device ✓ ${hh}:${mm}`;
+  return hh + ':' + mm;
+}
+
+export function stepFromPath(pathname: string): number | null {
+  if (pathname.endsWith('/setup')) return 1;
+  if (pathname.endsWith('/documentation')) return 2;
+  if (pathname.includes('/sections/')) return 3;
+  if (pathname.endsWith('/qr')) return 4;
+  if (pathname.endsWith('/review') || pathname.endsWith('/photos')) return 5;
+  return null;
 }
 
 export function AuditStickyHeader({
   audit,
   score,
-  backTo,
 }: {
   audit: AuditMeta;
   score: AuditScore;
-  backTo: string;
+  backTo?: string;
 }) {
+  const location = useLocation();
+  const step = stepFromPath(location.pathname);
+  const time = savedTime(audit.updatedAt);
+  const percent = Math.max(0, Math.min(100, score.completionPercent));
   return (
-    <section className="sticky top-[7.5rem] z-20 mb-4 rounded-2xl bg-white p-3 shadow-sm ring-1 ring-line">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <p className="text-lg font-bold text-navy">{audit.centreName}</p>
-          <p className="text-sm text-muted">Doc {audit.documentNumber || 'not set'}</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Link to="/" className="inline-flex min-h-11 items-center rounded-lg border border-line px-3 text-sm font-semibold">
-            Home
-          </Link>
-          <Link to={backTo} className="inline-flex min-h-11 items-center rounded-lg border border-line px-3 text-sm font-semibold">
-            Back
-          </Link>
-          <button
-            type="button"
-            className="min-h-11 rounded-lg bg-navy px-3 text-sm font-semibold text-white"
-            onClick={() => {
-              void auditRepository.getBundle(audit.id).then((bundle) => {
-                if (bundle) void exportAuditBackup(bundle);
-              });
-            }}
-          >
-            Backup JSON
-          </button>
-        </div>
-      </div>
-      <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-bg">
-        <div className="h-full rounded-full bg-teal" style={{ width: `${score.completionPercent}%` }} />
-      </div>
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm">
-        <p className="font-medium">
-          {score.itemsCompleted} of {score.itemsTotal} reviewed
-        </p>
-        <p className="font-semibold text-navy">{scoreHeadline(score)}</p>
-        <span className="rounded-full bg-teal/10 px-2 py-1 text-xs font-semibold text-teal-dark">
-          {savedLabel(audit.updatedAt)}
+    <section
+      aria-label="Audit progress"
+      className="sticky top-14 z-20 mb-3 rounded-xl bg-white/95 px-3 py-2.5 shadow-sm ring-1 ring-line backdrop-blur"
+    >
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <p className="line-clamp-2 min-w-0 flex-1 text-sm font-semibold leading-snug text-navy">{audit.centreName}</p>
+        <span
+          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-teal/10 px-2 py-0.5 text-[11px] font-semibold text-teal-dark"
+          title="Saved on this device"
+        >
+          Saved ✓{time ? ' ' + time : ''}
         </span>
+      </div>
+      <div className="mt-2 flex min-w-0 items-center gap-2.5">
+        <div
+          className="h-3 min-w-0 flex-1 overflow-hidden rounded-full bg-slate-300/80 ring-1 ring-inset ring-slate-300"
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={score.itemsTotal}
+          aria-valuenow={score.itemsCompleted}
+          aria-label="Checklist progress"
+        >
+          <div
+            className="h-full rounded-full bg-teal transition-[width] duration-300"
+            style={{ width: percent + '%', minWidth: percent > 0 ? '0.75rem' : 0 }}
+          />
+        </div>
+        <span className="shrink-0 text-xs font-bold tabular-nums text-navy">{percent}%</span>
+      </div>
+      <div className="mt-1.5 flex min-w-0 flex-wrap items-center justify-between gap-x-2 text-xs">
+        <p className="font-semibold text-navy">{step ? 'Step ' + step + ' of 5' : 'Overview'}</p>
+        <p className="font-medium text-muted">
+          {score.itemsCompleted} of {score.itemsTotal} items ({percent}%)
+        </p>
       </div>
     </section>
   );

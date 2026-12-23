@@ -4,6 +4,7 @@ import { AppShell } from '../components/AppShell';
 import { AuditStickyHeader } from '../components/AuditStickyHeader';
 import { DateField } from '../components/DateField';
 import { GuidedSteps } from '../components/GuidedSteps';
+import { SopCue, StepFooter } from '../components/StepFlow';
 import { LockBanner } from '../components/LockBanner';
 import { DOCUMENTATION_TEMPLATES } from '../data/documentation';
 import { guidedStepState } from '../lib/auditProgress';
@@ -113,6 +114,7 @@ export function DocumentationAudit() {
       <AuditStickyHeader audit={bundle.audit} score={score} backTo={`/audits/${bundle.audit.id}`} />
       <GuidedSteps auditId={bundle.audit.id} current="/documentation" completed={guidedStepState(bundle)} />
       <LockBanner audit={bundle.audit} onUnlocked={() => void load()} />
+      <SopCue step="docs" />
       {fileError ? <p className="mb-3 rounded-xl bg-maroon/10 px-3 py-2 text-sm font-medium text-maroon">{fileError}</p> : null}
       <p className="mb-4 rounded-xl bg-white px-3 py-2 text-sm text-muted shadow-sm ring-1 ring-line">
         Capture pre-audit records here. Dates and attached documents also appear on the related site visit items in sections C, D and F.
@@ -201,6 +203,10 @@ export function DocumentationAudit() {
           );
         })}
       </div>
+      <StepFooter
+        previous={{ to: `/audits/${bundle.audit.id}/setup`, label: 'Previous: Step 1 · Setup' }}
+        next={{ to: `/audits/${bundle.audit.id}/sections/A`, label: 'Next: Step 3 · Site Audit (Section A)' }}
+      />
     </AppShell>
   );
 }

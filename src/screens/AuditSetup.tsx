@@ -4,6 +4,7 @@ import { AppShell } from '../components/AppShell';
 import { AuditStickyHeader } from '../components/AuditStickyHeader';
 import { DateField } from '../components/DateField';
 import { GuidedSteps } from '../components/GuidedSteps';
+import { SopCue, StepFooter } from '../components/StepFlow';
 import { LockBanner } from '../components/LockBanner';
 import { guidedStepState } from '../lib/auditProgress';
 import { scoreAudit } from '../lib/scoring';
@@ -14,7 +15,7 @@ import {
   isValidDocumentNumber,
   suggestDocumentNumber,
 } from '../lib/documentNumber';
-import { currentActor } from '../lib/identity';
+import { currentActor, readCachedIdentity } from '../lib/identity';
 import { auditRepository } from '../storage/indexedDbRepository';
 import type { AuditBundle, AuditMeta, AuditType } from '../types';
 import { isAuditLocked } from '../types';
@@ -32,7 +33,10 @@ export function AuditSetup() {
   const [auditDate, setAuditDate] = useState(todayIsoDate());
   const [documentNumber, setDocumentNumber] = useState('');
   const [documentTouched, setDocumentTouched] = useState(false);
-  const [auditorName, setAuditorName] = useState('');
+  const [auditorName, setAuditorName] = useState(() => {
+    const identity = readCachedIdentity();
+    return identity ? identity.name || identity.email : '';
+  });
   const [personnelPresent, setPersonnelPresent] = useState('');
   const [preparedFor, setPreparedFor] = useState('');
   const [auditType, setAuditType] = useState<AuditType>('Annual');
@@ -134,7 +138,7 @@ export function AuditSetup() {
       updatedByName: actor.name,
     };
     await auditRepository.saveAudit(audit);
-    navigate(`/audits/${audit.id}`);
+    navigate(`/audits/${audit.id}/documentation`);
   }
 
   const locked = Boolean(existing && isAuditLocked(existing));
@@ -157,6 +161,7 @@ export function AuditSetup() {
         </>
       ) : null}
       {existing ? <LockBanner audit={existing} onUnlocked={() => window.location.reload()} /> : null}
+      <SopCue step="setup" />
       <form onSubmit={(event) => void onSubmit(event)} className="grid gap-4 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-line">
         <label className="grid gap-1 text-sm font-medium">
           RFA Centre
@@ -275,9 +280,15 @@ export function AuditSetup() {
           disabled={locked}
           className="min-h-12 rounded-xl bg-teal text-base font-semibold text-white disabled:opacity-50"
         >
-          Save and open audit
+          {locked ? 'Audit locked' : 'Save & continue: Step 2 · Documents →'}
         </button>
       </form>
+      {existing ? (
+        <StepFooter
+          previous={{ to: `/audits/${existing.id}`, label: 'Previous: Overview' }}
+          next={{ to: `/audits/${existing.id}/documentation`, label: 'Next: Step 2 · Documents' }}
+        />
+      ) : null}
     </AppShell>
   );
 }

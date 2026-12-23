@@ -23,6 +23,12 @@ body,
   min-height: 100%;
 }
 
+html,
+body {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
 body {
   margin: 0;
   background: var(--color-slate-bg);
@@ -36,6 +42,57 @@ input,
 select,
 textarea {
   font: inherit;
+}
+
+/* Stop long <select> option text or wide content from stretching grid/flex tracks past the screen. */
+select,
+input,
+textarea {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+select {
+  width: 100%;
+  text-overflow: ellipsis;
+}
+
+:where(.grid, .flex, .inline-flex) > * {
+  min-width: 0;
+}
+
+main,
+form,
+section,
+article,
+label,
+fieldset {
+  min-width: 0;
+}
+
+img,
+canvas,
+svg {
+  max-width: 100%;
+}
+
+button,
+a[href],
+summary,
+[role="button"] {
+  touch-action: manipulation;
+}
+
+button:not(:disabled),
+a[href] {
+  transition-property: transform, background-color, color, opacity, box-shadow;
+  transition-duration: 75ms;
+}
+
+button:not(:disabled):active,
+a[href]:active {
+  transform: scale(0.98);
 }
 
 .safe-bottom {
