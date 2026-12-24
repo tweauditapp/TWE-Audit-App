@@ -59,8 +59,8 @@ export function SignInScreen({ onSignedIn }: { onSignedIn: () => void }) {
     <div className="flex min-h-dvh items-center justify-center bg-slate-bg px-4 py-8 text-ink">
       <main className="w-full max-w-sm">
         <div className="mb-6 flex flex-col items-center text-center">
-          <span className="inline-flex h-20 w-20 items-center justify-center overflow-hidden rounded-3xl bg-white shadow-sm ring-1 ring-line">
-            <img src="/icon-192.png" alt="RFA" className="h-full w-full object-contain" />
+          <span className="inline-flex h-20 w-20 items-center justify-center overflow-hidden rounded-3xl bg-[#620f19] shadow-md ring-1 ring-black/5">
+            <img src="/icon-192.png" alt="TWE Audit" className="h-full w-full object-contain" />
           </span>
           <h1 className="mt-4 text-2xl font-semibold tracking-tight text-navy">TWE Audit</h1>
           <p className="mt-1 text-sm text-muted">

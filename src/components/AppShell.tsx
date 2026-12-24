@@ -129,7 +129,7 @@ export function AppShell({
           ) : null}
 
           <Link to="/" className="flex min-w-0 shrink-0 items-center gap-2.5 rounded-lg" aria-label="TWE Audit home">
-            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-white/40 md:h-10 md:w-10">
+            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#620f19] shadow-sm ring-1 ring-white/25 md:h-10 md:w-10">
               <img src="/icon-192.png" alt="" className="h-full w-full object-contain" />
             </span>
             <span className="flex min-w-0 flex-col leading-tight">
