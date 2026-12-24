@@ -238,9 +238,22 @@ async function enqueue(entity: string, entityId: string, auditId?: string): Prom
       entity,
       entityId,
       updatedAt: nowIso(),
-    });
+      auditId: refId ?? '',
+    } as SyncQueueItem);
+    notifyQueueChanged();
   } catch {
     // Local storage must keep working even if the sync queue cannot be written.
+  }
+}
+
+export const SYNC_QUEUE_EVENT = 'twe-sync-queue-changed';
+export const AUDITS_CHANGED_EVENT = 'twe-audits-changed';
+
+function notifyQueueChanged(): void {
+  try {
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(SYNC_QUEUE_EVENT));
+  } catch {
+    // ignore
   }
 }
 
@@ -634,6 +647,7 @@ export class IndexedDbAuditRepository implements AuditRepository {
 
   async clearSyncQueue(ids: string[]): Promise<void> {
     if (ids.length) await db.syncQueue.bulkDelete(ids);
+    if (ids.length) notifyQueueChanged();
   }
 
   async purgeSampleSyncQueue(): Promise<void> {
@@ -716,6 +730,121 @@ export class IndexedDbAuditRepository implements AuditRepository {
     const stored = await issueToStored(issueFromStored(report));
     await db.issueReports.put({ ...stored, syncedAt } as unknown as IssueReport);
   }
+}
+
+/**
+ * Writes an audit bundle that came FROM the cloud. Unlike replaceBundle it never stamps the
+ * current auditor, never enqueues a sync item and never writes audit log rows, so a pulled
+ * audit does not look like a new local change. Local photo/attachment bytes are kept when the
+ * cloud copy could not be downloaded, and the local-only GPS site check-in is preserved.
+ */
+export async function saveRemoteBundle(bundle: AuditBundle): Promise<void> {
+  const existing = await db.audits.get(bundle.audit.id);
+  const audit: AuditMeta = normalizeAudit({
+    ...bundle.audit,
+    siteCheckIn: bundle.audit.siteCheckIn ?? existing?.siteCheckIn ?? null,
+  });
+  const localPhotos = (await db.photos.where('auditId').equals(audit.id).toArray()) as unknown as StoredPhoto[];
+  const localAttachments = (await db.docAttachments
+    .where('auditId')
+    .equals(audit.id)
+    .toArray()) as unknown as StoredAttachment[];
+  const isEmpty = (data: ArrayBuffer | Uint8Array | undefined) => !data || data.byteLength === 0;
+  const storedPhotos: StoredPhoto[] = [];
+  for (const photo of bundle.photos) {
+    const stored = await photoToStored(photo);
+    if (isEmpty(stored.blobData)) {
+      const keep = localPhotos.find((row) => row.id === photo.id);
+      if (keep) storedPhotos.push(keep);
+      continue;
+    }
+    storedPhotos.push(stored);
+  }
+  const storedAttachments: StoredAttachment[] = [];
+  for (const attachment of bundle.docAttachments ?? []) {
+    const stored = await attachmentToStored(attachment);
+    if (isEmpty(stored.blobData)) {
+      const keep = localAttachments.find((row) => row.id === attachment.id);
+      if (keep) storedAttachments.push(keep);
+      continue;
+    }
+    storedAttachments.push(stored);
+  }
+  await db.transaction(
+    'rw',
+    [db.audits, db.responses, db.photos, db.documentationItems, db.docAttachments, db.qrReviews, db.followUps],
+    async () => {
+      await db.audits.put(audit);
+      await db.responses.where('auditId').equals(audit.id).delete();
+      await db.photos.where('auditId').equals(audit.id).delete();
+      await db.documentationItems.where('auditId').equals(audit.id).delete();
+      await db.docAttachments.where('auditId').equals(audit.id).delete();
+      await db.qrReviews.delete(audit.id);
+      await db.followUps.where('auditId').equals(audit.id).delete();
+      if (bundle.responses.length) await db.responses.bulkPut(bundle.responses.map(normalizeResponse));
+      if (storedPhotos.length) await db.photos.bulkPut(storedPhotos as unknown as PhotoRecord[]);
+      if (bundle.documentationItems?.length) await db.documentationItems.bulkPut(bundle.documentationItems);
+      if (storedAttachments.length) await db.docAttachments.bulkPut(storedAttachments as unknown as DocAttachment[]);
+      if (bundle.qrReview) await db.qrReviews.put(bundle.qrReview);
+      if (bundle.followUp) await db.followUps.put(normalizeFollowUp(bundle.followUp));
+    },
+  );
+}
+
+/** Reads a local bundle WITHOUT ensureAuditModules, so comparing it never writes or queues anything. */
+export async function readBundleReadOnly(id: string): Promise<AuditBundle | null> {
+  const audit = await auditRepository.getAudit(id);
+  if (!audit) return null;
+  const [responses, photos, documentationItems, docAttachments, qrReview, followUp] = await Promise.all([
+    auditRepository.listResponses(id),
+    auditRepository.listPhotos(id),
+    auditRepository.listDocumentationItems(id),
+    auditRepository.listDocAttachments(id),
+    auditRepository.getQrReview(id),
+    auditRepository.getFollowUp(id),
+  ]);
+  return { audit, responses, photos, documentationItems, docAttachments, qrReview, followUp };
+}
+
+export interface PendingSyncInfo {
+  /** Number of queued local changes (sample audit changes are never counted). */
+  count: number;
+  /** Audit ids that have queued local changes. */
+  auditIds: string[];
+  /** True when at least one queued change could not be linked to a specific audit. */
+  hasUnattributed: boolean;
+}
+
+/** Works out which local changes are still waiting to back up, and which audits they belong to. */
+export async function getPendingSyncInfo(): Promise<PendingSyncInfo> {
+  await auditRepository.purgeSampleSyncQueue();
+  const queue = (await db.syncQueue.toArray()) as Array<SyncQueueItem & { auditId?: string }>;
+  const auditIds = new Set<string>();
+  let hasUnattributed = false;
+  let count = 0;
+  for (const item of queue) {
+    count += 1;
+    if (item.entity === 'issue_reports') continue;
+    if (item.auditId) {
+      auditIds.add(item.auditId);
+      continue;
+    }
+    if (item.entity === 'audits' || item.entity === 'qr_reviews') {
+      auditIds.add(item.entityId);
+      continue;
+    }
+    let found: string | undefined;
+    if (item.entity === 'audit_photos') found = (await db.photos.get(item.entityId))?.auditId;
+    else if (item.entity === 'doc_attachments') found = (await db.docAttachments.get(item.entityId))?.auditId;
+    else if (item.entity === 'documentation_items') found = (await db.documentationItems.get(item.entityId))?.auditId;
+    if (!found && item.entityId.includes(':')) {
+      const prefix = item.entityId.slice(0, item.entityId.lastIndexOf(':'));
+      if (await db.audits.get(prefix)) found = prefix;
+    }
+    if (found) auditIds.add(found);
+    else hasUnattributed = true;
+  }
+  return { count, auditIds: [...auditIds], hasUnattributed };
 }
 
 export const auditRepository: AuditRepository = new IndexedDbAuditRepository();

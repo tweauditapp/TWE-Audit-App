@@ -1,7 +1,16 @@
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
 import { TWE_CENTRES } from '../data/centres';
-import { auditRepository, isKnownSampleAuditId } from '../storage/indexedDbRepository';
+import {
+  AUDITS_CHANGED_EVENT,
+  auditRepository,
+  getPendingSyncInfo,
+  isKnownSampleAuditId,
+  readBundleReadOnly,
+  saveRemoteBundle,
+} from '../storage/indexedDbRepository';
+import type { DocAttachment, DocumentationItem, ItemResponse, PhotoRecord } from '../types';
 import type { AuditBundle, CachedIdentity, UserRole } from '../types';
+
 import {
   cacheIdentity,
   clearCachedIdentity,
@@ -528,6 +537,7 @@ async function pushDeletions(supabase: SupabaseClient): Promise<void> {
 }
 
 export async function syncNow(): Promise<SyncSnapshot> {
+  if (syncing) return currentSnapshot();
   await auditRepository.purgeSampleSyncQueue();
   const supabase = getSupabaseClient();
   if (!supabase) {
@@ -571,6 +581,14 @@ export async function syncNow(): Promise<SyncSnapshot> {
     const queue = await auditRepository.listSyncQueue();
     await auditRepository.clearSyncQueue(queue.map((item) => item.id));
     localStorage.setItem(LAST_SYNC_KEY, new Date().toISOString());
+    // Then pull audits from other devices / Safari vs Home Screen app. Only with a real live session.
+    if (await hasLiveSession(supabase)) {
+      try {
+        await pullFromCloud(supabase);
+      } catch {
+        // A failed pull never affects local audits or the push result.
+      }
+    }
   } catch (error) {
     lastError = extractErrorMessage(error, 'Sync failed. Local audits are unchanged.');
   } finally {
@@ -580,21 +598,341 @@ export async function syncNow(): Promise<SyncSnapshot> {
   return currentSnapshot();
 }
 
+
+// ---------------------------------------------------------------------------
+// Cloud pull: brings audits created or changed on another device, or in Safari vs the
+// Home Screen app, onto this device. Pull never deletes a local audit and never overwrites
+// an audit that still has local changes waiting to back up.
+// ---------------------------------------------------------------------------
+
+let lastPullAt = 0;
+let lastPullChanged = 0;
+
+export function getLastPullAt(): number {
+  return lastPullAt;
+}
+
+type Row = Record<string, unknown>;
+const str = (value: unknown, fallback = ''): string => (typeof value === 'string' ? value : value == null ? fallback : String(value));
+const time = (value: unknown): number => {
+  const t = Date.parse(str(value));
+  return Number.isNaN(t) ? 0 : t;
+};
+
+async function downloadOrEmpty(supabase: SupabaseClient, bucket: string, path: string, type: string): Promise<Blob> {
+  try {
+    const { data, error } = await supabase.storage.from(bucket).download(path);
+    if (error || !data) return new Blob([], { type });
+    return data;
+  } catch {
+    return new Blob([], { type });
+  }
+}
+
+async function fetchRemoteBundle(supabase: SupabaseClient, row: Row): Promise<AuditBundle> {
+  const id = str(row.id);
+  const [responses, docs, qr, followUps, photos, attachments] = await Promise.all([
+    supabase.from('audit_responses').select('*').eq('audit_id', id),
+    supabase.from('documentation_items').select('*').eq('audit_id', id),
+    supabase.from('qr_reviews').select('*').eq('audit_id', id).maybeSingle(),
+    supabase.from('follow_ups').select('*').eq('audit_id', id),
+    supabase.from('audit_photos').select('*').eq('audit_id', id),
+    supabase.from('doc_attachments').select('*').eq('audit_id', id),
+  ]);
+  for (const result of [responses, docs, qr, followUps, photos, attachments]) {
+    if (result.error) throw result.error;
+  }
+
+  const photoRecords: PhotoRecord[] = [];
+  for (const p of (photos.data ?? []) as Row[]) {
+    const mimeType = str(p.mime_type, 'image/jpeg');
+    photoRecords.push({
+      id: str(p.id),
+      auditId: id,
+      itemNumber: Number(p.item_number) || 0,
+      filename: str(p.filename, 'photo.jpg'),
+      caption: str(p.caption),
+      mimeType,
+      blob: await downloadOrEmpty(supabase, 'audit-photos', str(p.storage_path), mimeType),
+      createdAt: str(p.created_at),
+      createdByUserId: str(p.created_by_user_id),
+      createdByEmail: str(p.created_by_email),
+      createdByName: str(p.created_by_name),
+      syncedAt: new Date().toISOString(),
+    });
+  }
+
+  const attachmentRecords: DocAttachment[] = [];
+  for (const a of (attachments.data ?? []) as Row[]) {
+    const mimeType = str(a.mime_type, 'application/octet-stream');
+    attachmentRecords.push({
+      id: str(a.id),
+      auditId: id,
+      documentationItemId: str(a.documentation_item_id),
+      filename: str(a.filename, 'attachment'),
+      mimeType,
+      blob: await downloadOrEmpty(supabase, 'audit-docs', str(a.storage_path), mimeType),
+      createdAt: str(a.created_at),
+      syncedAt: new Date().toISOString(),
+    });
+  }
+
+  const qrRow = qr.data as Row | null;
+  const followRow = ((followUps.data ?? []) as Row[])[0];
+
+  return {
+    audit: {
+      id,
+      centreName: str(row.centre_name),
+      auditDate: str(row.audit_date).slice(0, 10),
+      documentNumber: str(row.document_number),
+      auditorName: str(row.auditor_name),
+      personnelPresent: str(row.personnel_present),
+      preparedFor: str(row.prepared_for),
+      auditType: (str(row.audit_type, 'Annual') as AuditBundle['audit']['auditType']),
+      status: (str(row.status, 'Draft') as AuditBundle['audit']['status']),
+      isSample: Boolean(row.is_sample),
+      createdAt: str(row.created_at),
+      updatedAt: str(row.updated_at),
+      sectionDeductionOverrides: (row.section_deduction_overrides ?? {}) as AuditBundle['audit']['sectionDeductionOverrides'],
+      signOffNames: str(row.sign_off_names),
+      isArchived: Boolean(row.is_archived),
+      lockedAt: str(row.locked_at),
+      lockedBy: str(row.locked_by),
+      createdByUserId: str(row.created_by_user_id),
+      updatedByUserId: str(row.updated_by_user_id),
+      createdByEmail: str(row.created_by_email),
+      updatedByEmail: str(row.updated_by_email),
+      createdByName: str(row.created_by_name),
+      updatedByName: str(row.updated_by_name),
+    },
+    responses: ((responses.data ?? []) as Row[]).map((r) => ({
+      id: str(r.id),
+      auditId: id,
+      itemNumber: Number(r.item_number) || 0,
+      riskControl: str(r.risk_control) as ItemResponse['riskControl'],
+      penalty: str(r.penalty) as ItemResponse['penalty'],
+      details: str(r.details),
+      recommendation: str(r.recommendation),
+      updatedAt: str(r.updated_at),
+      detailsFromQr: Boolean(r.details_from_qr),
+      updatedByUserId: str(r.updated_by_user_id),
+      updatedByEmail: str(r.updated_by_email),
+      updatedByName: str(r.updated_by_name),
+    })),
+    photos: photoRecords,
+    documentationItems: ((docs.data ?? []) as Row[]).map((d) => ({
+      id: str(d.id),
+      auditId: id,
+      category: str(d.category) as DocumentationItem['category'],
+      title: str(d.title),
+      relatedItemNumbers: Array.isArray(d.related_item_numbers) ? (d.related_item_numbers as number[]) : [],
+      lastDate: str(d.last_date).slice(0, 10),
+      nextDueDate: str(d.next_due_date).slice(0, 10),
+      notes: str(d.notes),
+      updatedAt: str(d.updated_at),
+    })),
+    docAttachments: attachmentRecords,
+    qrReview: qrRow
+      ? {
+          auditId: id,
+          dateRange: str(qrRow.date_range),
+          categories: (qrRow.categories ?? {}) as NonNullable<AuditBundle['qrReview']>['categories'],
+          updatedAt: str(qrRow.updated_at),
+        }
+      : null,
+    followUp: followRow
+      ? {
+          id: str(followRow.id),
+          auditId: id,
+          centreName: str(followRow.centre_name),
+          actionPlanDueDate: str(followRow.action_plan_due_date).slice(0, 10),
+          actionPlanStatus: str(followRow.action_plan_status, 'Pending') as NonNullable<AuditBundle['followUp']>['actionPlanStatus'],
+          meetings: Array.isArray(followRow.meetings) ? (followRow.meetings as NonNullable<AuditBundle['followUp']>['meetings']) : [],
+          updatedAt: str(followRow.updated_at),
+        }
+      : null,
+  };
+}
+
+function bundleLatestChange(bundle: AuditBundle): number {
+  const stamps = [
+    time(bundle.audit.updatedAt),
+    ...bundle.responses.map((r) => time(r.updatedAt)),
+    ...bundle.documentationItems.map((d) => time(d.updatedAt)),
+    time(bundle.qrReview?.updatedAt),
+    time(bundle.followUp?.updatedAt),
+    ...bundle.photos.map((p) => time(p.createdAt)),
+    ...bundle.docAttachments.map((a) => time(a.createdAt)),
+  ];
+  return Math.max(0, ...stamps);
+}
+
+/** Returns how many local audits were added or updated from the cloud. */
+async function pullFromCloud(supabase: SupabaseClient): Promise<number> {
+  const { data, error } = await supabase.from('audits').select('*');
+  if (error) throw error;
+  const pending = await getPendingSyncInfo();
+  const pendingIds = new Set(pending.auditIds);
+  let changed = 0;
+
+  for (const row of (data ?? []) as Row[]) {
+    const id = str(row.id);
+    if (!id || Boolean(row.is_sample) || isKnownSampleAuditId(id)) continue;
+    const local = await auditRepository.getAudit(id);
+    if (local && isSampleAudit(local)) continue;
+    // Never overwrite an audit that still has local changes waiting to back up.
+    if (local && pendingIds.has(id)) continue;
+
+    if (local) {
+      const localBundle = await readBundleReadOnly(id);
+      const remoteStamp = time(row.updated_at);
+      // Cheap check first: if the cloud audit row is not newer, look at children before skipping.
+      if (localBundle && remoteStamp <= bundleLatestChange(localBundle)) {
+        const [qr, docs, follow, photoTimes] = await Promise.all([
+          supabase.from('qr_reviews').select('updated_at').eq('audit_id', id).maybeSingle(),
+          supabase.from('documentation_items').select('updated_at').eq('audit_id', id),
+          supabase.from('follow_ups').select('updated_at').eq('audit_id', id),
+          supabase.from('audit_photos').select('created_at').eq('audit_id', id),
+        ]);
+        const childStamps = [
+          time((qr.data as Row | null)?.updated_at),
+          ...(((docs.data ?? []) as Row[]).map((d) => time(d.updated_at))),
+          ...(((follow.data ?? []) as Row[]).map((f) => time(f.updated_at))),
+          ...(((photoTimes.data ?? []) as Row[]).map((f) => time(f.created_at))),
+        ];
+        const remoteLatest = Math.max(remoteStamp, ...childStamps);
+        if (remoteLatest <= bundleLatestChange(localBundle) + 1000) continue;
+      }
+    }
+
+    const bundle = await fetchRemoteBundle(supabase, row);
+    await saveRemoteBundle(bundle);
+    changed += 1;
+  }
+
+  lastPullAt = Date.now();
+  lastPullChanged = changed;
+  if (changed > 0 && typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(AUDITS_CHANGED_EVENT));
+  }
+  return changed;
+}
+
+export function getLastPullChanged(): number {
+  return lastPullChanged;
+}
+
+async function hasLiveSession(supabase: SupabaseClient): Promise<boolean> {
+  try {
+    const { data } = await supabase.auth.getSession();
+    return Boolean(data.session?.user);
+  } catch {
+    return false;
+  }
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  configured: boolean;
+  checkedAt: string;
+  message: string;
+}
+
+/** Real live ping to the cloud server. navigator.onLine can say "online" on weak Wi-Fi with no route out. */
+export async function testCloudConnection(timeoutMs = 4000): Promise<ConnectionTestResult> {
+  const checkedAt = new Date().toISOString();
+  if (!isSupabaseConfigured()) {
+    return { ok: typeof navigator !== 'undefined' ? navigator.onLine : true, configured: false, checkedAt, message: 'Cloud backup is not set up on this build.' };
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { ok: false, configured: true, checkedAt, message: 'No internet connection detected.' };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(envValue('VITE_SUPABASE_URL') + '/auth/v1/health', {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { apikey: envValue('VITE_SUPABASE_ANON_KEY') },
+      signal: controller.signal,
+    });
+    return {
+      ok: response.ok,
+      configured: true,
+      checkedAt,
+      message: response.ok ? 'Connected to the cloud.' : 'The cloud server did not answer normally.',
+    };
+  } catch {
+    return { ok: false, configured: true, checkedAt, message: 'No internet connection detected.' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+let backgroundStarted = false;
+let autoTimer: ReturnType<typeof setTimeout> | null = null;
+let rerunRequested = false;
+
+/** Debounced auto sync: never overlaps, never runs offline, and skips quietly when not signed in. */
+export function scheduleAutoSync(delayMs = 800): void {
+  if (autoTimer) clearTimeout(autoTimer);
+  autoTimer = setTimeout(() => {
+    autoTimer = null;
+    void runAutoSync();
+  }, delayMs);
+}
+
+async function runAutoSync(): Promise<void> {
+  if (!isSupabaseConfigured()) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  if (!readCachedIdentity()) return;
+  if (syncing) {
+    rerunRequested = true;
+    return;
+  }
+  try {
+    await syncNow();
+  } catch {
+    // Auto sync is best effort and must never surface errors to the auditor.
+  }
+  if (rerunRequested) {
+    rerunRequested = false;
+  }
+}
+
 export function startBackgroundSync(): void {
+  if (backgroundStarted) return;
+  backgroundStarted = true;
   void auditRepository.purgeSampleSyncQueue();
+  try {
+    void navigator.storage?.persist?.().catch(() => false);
+  } catch {
+    // Persistent storage is optional.
+  }
   if (!authReady) {
     authReady = restoreAuthSession().then(() => undefined);
   }
   const supabase = getSupabaseClient();
   if (supabase) {
-    supabase.auth.onAuthStateChange(() => {
+    supabase.auth.onAuthStateChange((event) => {
       void restoreAuthSession().then(() => emit());
+      if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION') {
+        scheduleAutoSync(1000);
+      }
     });
   }
   if (!isSupabaseConfigured()) return;
-  const run = () => {
-    void syncNow();
-  };
-  window.addEventListener('online', run);
-  window.setTimeout(run, 1200);
+  window.addEventListener('online', () => scheduleAutoSync(500));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    if (!navigator.onLine) return;
+    void getPendingSyncInfo()
+      .then((info) => {
+        if (info.count > 0 || Date.now() - lastPullAt > 60_000) scheduleAutoSync(300);
+      })
+      .catch(() => undefined);
+  });
+  // Opening the app while online: push pending changes and pull the latest cloud audits.
+  window.setTimeout(() => scheduleAutoSync(1200), 0);
 }

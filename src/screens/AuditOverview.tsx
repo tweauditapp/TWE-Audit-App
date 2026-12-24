@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell';
+import { AuditBackupBadge } from '../components/AuditBackupBadge';
 import { AuditStickyHeader } from '../components/AuditStickyHeader';
 import { GuidedSteps } from '../components/GuidedSteps';
 import { SopCue, StepFooter } from '../components/StepFlow';
@@ -60,6 +61,7 @@ export function AuditOverview() {
       <AuditStickyHeader audit={audit} score={score} backTo="/" />
       <GuidedSteps auditId={audit.id} current="" completed={guidedStepState(bundle)} />
       <LockBanner audit={audit} onUnlocked={() => void load()} />
+      <AuditBackupBadge auditId={audit.id} isSample={audit.isSample} />
       <SopCue step="overview" />
       {audit.isSample ? (
         <p className="mb-3 rounded-xl bg-maroon/10 px-3 py-2 text-sm font-medium text-maroon">

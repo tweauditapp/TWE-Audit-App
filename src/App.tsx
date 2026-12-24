@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { ensureSampleAudit } from './lib/seed';
 import { readCachedIdentity } from './lib/identity';
@@ -27,6 +27,7 @@ function RouteFallback() {
 }
 
 export default function App() {
+  const unsyncedRef = useRef(false);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
   const cloudConfigured = Boolean(
@@ -58,6 +59,30 @@ export default function App() {
       window.removeEventListener('storage', refresh);
     };
   }, [cloudConfigured]);
+
+  useEffect(() => {
+    // Warn before closing or reloading while changes are still waiting to back up.
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!unsyncedRef.current) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    const checkPending = () => {
+      void import('./storage/indexedDbRepository')
+        .then((m) => m.getPendingSyncInfo())
+        .then((info) => {
+          unsyncedRef.current = info.count > 0;
+        })
+        .catch(() => undefined);
+    };
+    checkPending();
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('twe-sync-queue-changed', checkPending);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('twe-sync-queue-changed', checkPending);
+    };
+  }, []);
 
   useEffect(() => {
     void ensureSampleAudit()

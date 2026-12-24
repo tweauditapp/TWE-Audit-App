@@ -6,7 +6,9 @@ import { isoToDisplay, yearOf } from '../lib/dates';
 import { getPriorAudit, priorSubstandardMap } from '../lib/history';
 import { scoreAudit, scoreHeadline } from '../lib/scoring';
 import { restoreSampleAudit } from '../lib/seed';
-import { auditRepository } from '../storage/indexedDbRepository';
+import { AUDITS_CHANGED_EVENT, auditRepository } from '../storage/indexedDbRepository';
+import { BackupStatusBanner } from '../components/BackupStatusBanner';
+import { IosSafariTip } from '../components/IosSafariTip';
 import type { AuditMeta, FollowUpRecord } from '../types';
 import { isAuditDeletable, isAuditLocked } from '../types';
 
@@ -30,7 +32,8 @@ export function AuditsHome() {
   const [rows, setRows] = useState<HomeRow[]>([]);
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<HomeTab>('active');
-  const [year, setYear] = useState(String(new Date().getFullYear()));
+  const currentYear = String(new Date().getFullYear());
+  const [year, setYear] = useState(currentYear);
   const [loading, setLoading] = useState(true);
 
   async function refresh() {
@@ -60,6 +63,17 @@ export function AuditsHome() {
 
   useEffect(() => {
     void refresh();
+    // Refresh automatically when a cloud pull brings in audits from another device or browser.
+    const onChanged = () => void refresh();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refresh();
+    };
+    window.addEventListener(AUDITS_CHANGED_EVENT, onChanged);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener(AUDITS_CHANGED_EVENT, onChanged);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, []);
 
   const years = useMemo(() => {
@@ -83,13 +97,14 @@ export function AuditsHome() {
       !row.audit.isArchived &&
       (row.audit.status === 'Draft' || row.audit.status === 'In Progress'),
   );
-  const completedThisYear = rows.filter(
+  const completedAll = rows.filter(
     (row) =>
       matchesQuery(row) &&
       !row.audit.isArchived &&
-      (row.audit.status === 'Completed' || row.audit.status === 'Exported') &&
-      yearOf(row.audit.auditDate) === year,
+      (row.audit.status === 'Completed' || row.audit.status === 'Exported'),
   );
+  const completedThisYear = completedAll.filter((row) => year === 'all' || yearOf(row.audit.auditDate) === year);
+  const hiddenByYear = year === 'all' ? 0 : completedAll.length - completedThisYear.length;
   const archived = rows.filter(
     (row) =>
       matchesQuery(row) &&
@@ -155,6 +170,9 @@ export function AuditsHome() {
         </Link>
       }
     >
+      <IosSafariTip />
+      <BackupStatusBanner />
+
       <div className="mb-4 flex flex-wrap gap-2">
         {(
           [
@@ -189,9 +207,15 @@ export function AuditsHome() {
             onChange={(event) => setYear(event.target.value)}
             className="min-h-12 rounded-xl border border-line bg-white px-3"
           >
-            {(years.length ? years : [year]).map((value) => (
-              <option key={value}>{value}</option>
-            ))}
+            <option value="all">All years</option>
+            {[...new Set([...(years.length ? years : []), currentYear, ...(year !== 'all' ? [year] : [])])]
+              .sort()
+              .reverse()
+              .map((value) => (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              ))}
           </select>
         ) : null}
       </div>
@@ -255,7 +279,27 @@ export function AuditsHome() {
           </section>
 
           <section>
-            <h2 className="mb-3 text-lg font-semibold text-navy">Completed ({year})</h2>
+            <h2 className="mb-3 text-lg font-semibold text-navy">
+              Completed ({year === 'all' ? 'All years' : year})
+            </h2>
+            {hiddenByYear > 0 ? (
+              <div
+                className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-navy"
+                data-testid="hidden-years-notice"
+              >
+                <span className="min-w-0">
+                  {hiddenByYear} audit{hiddenByYear === 1 ? '' : 's'} from other years{' '}
+                  {hiddenByYear === 1 ? 'is' : 'are'} hidden by the {year} filter.
+                </span>
+                <button
+                  type="button"
+                  className="min-h-9 shrink-0 rounded-lg bg-navy px-3 text-sm font-semibold text-white"
+                  onClick={() => setYear('all')}
+                >
+                  Show all years
+                </button>
+              </div>
+            ) : null}
             <div className="grid gap-2">
               {completedThisYear.map((row) => (
                 <article
