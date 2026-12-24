@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AppShell } from '../components/AppShell';
+import { LockIcon } from '../components/Icons';
+import { DiscardAuditButton } from '../components/DiscardAuditButton';
 import { resumePath } from '../lib/auditProgress';
 import { isoToDisplay, yearOf } from '../lib/dates';
 import { getPriorAudit, priorSubstandardMap } from '../lib/history';
@@ -272,6 +274,7 @@ export function AuditsHome() {
                     >
                       Continue Audit
                     </button>
+                    <DiscardAuditButton audit={row.audit} onDiscarded={() => refresh()} />
                   </article>
                 ))
               )}
@@ -308,7 +311,7 @@ export function AuditsHome() {
                 >
                   <div className="min-w-0">
                     <p className="truncate font-semibold text-navy">
-                      {isAuditLocked(row.audit) ? '🔒 ' : ''}
+                      {isAuditLocked(row.audit) ? <LockIcon className="mr-1 inline-block h-3.5 w-3.5 align-[-2px]" /> : null}
                       {row.audit.centreName}
                     </p>
                     <p className="text-xs text-muted">

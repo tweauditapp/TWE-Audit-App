@@ -1,4 +1,5 @@
 import { useLocation } from 'react-router-dom';
+import { SyncStatusStrip } from './SyncStatusStrip';
 import type { AuditScore } from '../lib/scoring';
 import type { AuditMeta } from '../types';
 
@@ -61,6 +62,7 @@ export function AuditStickyHeader({
         </div>
         <span className="shrink-0 text-xs font-bold tabular-nums text-navy">{percent}%</span>
       </div>
+      <SyncStatusStrip auditId={audit.id} isSample={audit.isSample} />
       <div className="mt-1.5 flex min-w-0 flex-wrap items-center justify-between gap-x-2 text-xs">
         <p className="font-semibold text-navy">{step ? 'Step ' + step + ' of 5' : 'Overview'}</p>
         <p className="font-medium text-muted">

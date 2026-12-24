@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell';
-import { AuditBackupBadge } from '../components/AuditBackupBadge';
 import { SaveSyncLockCard } from '../components/SaveSyncLockCard';
 import { AuditStickyHeader } from '../components/AuditStickyHeader';
 import { DateField } from '../components/DateField';
@@ -176,7 +175,6 @@ export function ReviewExport() {
       <GuidedSteps auditId={bundle.audit.id} current="/review" completed={guidedStepState(bundle)} />
       <SopCue step="review" />
       <LockBanner audit={bundle.audit} onUnlocked={() => void load()} />
-      <AuditBackupBadge auditId={bundle.audit.id} isSample={bundle.audit.isSample} />
       <ScoreCard score={score} />
       <SiteCheckInBadge checkIn={bundle.audit.siteCheckIn} />
 

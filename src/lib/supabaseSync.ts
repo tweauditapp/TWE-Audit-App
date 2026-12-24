@@ -8,6 +8,7 @@ import {
   readBundleReadOnly,
   saveRemoteBundle,
 } from '../storage/indexedDbRepository';
+import { markCloudDeleteDone, readDiscardedAuditIds, readPendingCloudDeletes } from './discard';
 import type { DocAttachment, DocumentationItem, ItemResponse, PhotoRecord } from '../types';
 import type { AuditBundle, CachedIdentity, UserRole } from '../types';
 
@@ -523,6 +524,55 @@ async function pushLogsAndIssues(
   }
 }
 
+/**
+ * Deletes discarded in-progress audits from Supabase (children cascade). Only rows that are still
+ * unlocked Draft / In Progress on the server are removed, so a completed audit is never deleted.
+ * Storage files are removed first where the device knows their names.
+ */
+async function deleteDiscardedFromCloud(supabase: SupabaseClient): Promise<void> {
+  for (const auditId of readPendingCloudDeletes()) {
+    if (isKnownSampleAuditId(auditId)) {
+      markCloudDeleteDone(auditId);
+      continue;
+    }
+    if (await auditRepository.getAudit(auditId)) {
+      // The audit exists locally again, so do not delete anything.
+      markCloudDeleteDone(auditId);
+      continue;
+    }
+    const { data: remote, error: readError } = await supabase
+      .from('audits')
+      .select('id, status, locked_at')
+      .eq('id', auditId)
+      .maybeSingle();
+    if (readError) throw readError;
+    if (!remote) {
+      markCloudDeleteDone(auditId);
+      continue;
+    }
+    const unlocked = remote.locked_at === null && (remote.status === 'Draft' || remote.status === 'In Progress');
+    if (!unlocked) {
+      markCloudDeleteDone(auditId);
+      continue;
+    }
+    const [photos, attachments] = await Promise.all([
+      supabase.from('audit_photos').select('storage_path').eq('audit_id', auditId),
+      supabase.from('doc_attachments').select('storage_path').eq('audit_id', auditId),
+    ]);
+    const photoPaths = ((photos.data ?? []) as Array<{ storage_path: string }>).map((p) => p.storage_path).filter(Boolean);
+    const docPaths = ((attachments.data ?? []) as Array<{ storage_path: string }>).map((p) => p.storage_path).filter(Boolean);
+    if (photoPaths.length) await supabase.storage.from('audit-photos').remove(photoPaths);
+    if (docPaths.length) await supabase.storage.from('audit-docs').remove(docPaths);
+    const { error } = await supabase
+      .from('audits')
+      .delete()
+      .eq('id', auditId)
+      .in('status', ['Draft', 'In Progress']);
+    if (error) throw error;
+    markCloudDeleteDone(auditId);
+  }
+}
+
 async function pushDeletions(supabase: SupabaseClient): Promise<void> {
   const queue = await auditRepository.listSyncQueue();
   const deletedAuditIds = queue
@@ -567,6 +617,7 @@ export async function syncNow(): Promise<SyncSnapshot> {
     if (centreError) throw centreError;
 
     await pushDeletions(supabase);
+    await deleteDiscardedFromCloud(supabase);
 
     const audits = await auditRepository.listAudits();
     const sampleAuditIds = new Set(
@@ -774,11 +825,14 @@ async function pullFromCloud(supabase: SupabaseClient): Promise<number> {
   if (error) throw error;
   const pending = await getPendingSyncInfo();
   const pendingIds = new Set(pending.auditIds);
+  const discarded = readDiscardedAuditIds();
   let changed = 0;
 
   for (const row of (data ?? []) as Row[]) {
     const id = str(row.id);
     if (!id || Boolean(row.is_sample) || isKnownSampleAuditId(id)) continue;
+    // Never bring back an audit the auditor discarded on this device.
+    if (discarded.has(id)) continue;
     const local = await auditRepository.getAudit(id);
     if (local && isSampleAudit(local)) continue;
     // Never overwrite an audit that still has local changes waiting to back up.

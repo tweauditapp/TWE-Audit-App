@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell';
+import { DiscardAuditButton } from '../components/DiscardAuditButton';
 import { AuditStickyHeader } from '../components/AuditStickyHeader';
 import { DateField } from '../components/DateField';
 import { GuidedSteps } from '../components/GuidedSteps';
@@ -339,6 +340,7 @@ export function AuditSetup() {
           next={{ to: `/audits/${existing.id}/documentation`, label: 'Next: Step 2 · Documents' }}
         />
       ) : null}
+      {existing ? <DiscardAuditButton audit={existing} label="Discard this audit" variant="block" /> : null}
     </AppShell>
   );
 }

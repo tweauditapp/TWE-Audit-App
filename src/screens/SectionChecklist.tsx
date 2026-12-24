@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { AppShell } from '../components/AppShell';
+import { CameraIcon, UploadIcon } from '../components/Icons';
 import { AuditStickyHeader } from '../components/AuditStickyHeader';
 import { GuidedSteps } from '../components/GuidedSteps';
 import { sectionFlow, SopCue, StepFooter } from '../components/StepFlow';
@@ -355,8 +356,8 @@ export function SectionChecklist() {
                   <span className="mt-1 flex flex-wrap items-center gap-1.5">
                     <span className={'rounded-full px-2 py-0.5 text-[11px] font-semibold ' + statusClass}>{statusText}</span>
                     {itemPhotos.length ? (
-                      <span className="rounded-full bg-teal/10 px-2 py-0.5 text-[11px] font-semibold text-teal-dark">
-                        📷 {itemPhotos.length}
+                      <span className="inline-flex items-center gap-1 rounded-full bg-teal/10 px-2 py-0.5 text-[11px] font-semibold text-teal-dark">
+                        <CameraIcon className="h-3.5 w-3.5" /> {itemPhotos.length}
                       </span>
                     ) : null}
                     {prior ? (
@@ -394,8 +395,8 @@ export function SectionChecklist() {
                       </span>
                     ) : null}
                     {itemPhotos.length ? (
-                      <span className="rounded-full bg-teal/10 px-2 py-0.5 text-xs font-semibold text-teal-dark">
-                        📷 {itemPhotos.length}
+                      <span className="inline-flex items-center gap-1 rounded-full bg-teal/10 px-2 py-0.5 text-xs font-semibold text-teal-dark">
+                        <CameraIcon className="h-3.5 w-3.5" /> {itemPhotos.length}
                       </span>
                     ) : null}
                   </div>
@@ -496,13 +497,14 @@ export function SectionChecklist() {
               <div className="mt-4 rounded-xl border border-dashed border-teal/40 bg-teal/5 p-3">
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <p className="text-sm font-semibold text-navy">Photo evidence</p>
-                  <span className="rounded-full bg-white px-2 py-0.5 text-xs font-semibold text-teal-dark ring-1 ring-teal/30">
-                    📷 {itemPhotos.length}
+                  <span className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-xs font-semibold text-teal-dark ring-1 ring-teal/30">
+                    <CameraIcon className="h-3.5 w-3.5" /> {itemPhotos.length}
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <label className={`inline-flex min-h-12 items-center min-w-0 justify-center rounded-xl bg-teal px-3 text-sm font-semibold text-white ${locked ? 'opacity-50' : 'cursor-pointer'}`}>
-                    📷 Take Photo
+                    <CameraIcon className="mr-1.5 h-4 w-4" />
+                    Take Photo
                     <input
                       type="file"
                       accept="image/*"
@@ -516,7 +518,8 @@ export function SectionChecklist() {
                     />
                   </label>
                   <label className={`inline-flex min-h-12 items-center min-w-0 justify-center rounded-xl border border-line bg-white px-3 text-sm font-semibold ${locked ? 'opacity-50' : 'cursor-pointer'}`}>
-                    🖼️ Upload
+                    <UploadIcon className="mr-1.5 h-4 w-4" />
+                    Upload
                     <input
                       type="file"
                       accept="image/*"
