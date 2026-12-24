@@ -5,7 +5,7 @@ import {
 } from '../data/demo';
 import { auditRepository } from '../storage/indexedDbRepository';
 
-const SEEDED_KEY = 'twe-audit-seeded-v3';
+const SEEDED_KEY = 'twe-audit-seeded-v4';
 
 async function writeSamples(): Promise<void> {
   const bundles = await createAllDemoAuditBundles();

@@ -29,11 +29,21 @@ import { isAuditLocked, responseId } from '../types';
 
 type FilterMode = 'All' | 'Unanswered' | 'Flagged';
 
+const RISK_SHORT_LABELS: Record<RiskControl, string> = {
+  L: 'Low',
+  M: 'Med',
+  H: 'High',
+  RL: 'Repeat L',
+  RM: 'Repeat M',
+  RH: 'Repeat H',
+};
+
 export function SectionChecklist() {
   const { auditId, sectionId } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
   const section = SECTION_BY_ID[(sectionId ?? 'A') as SectionId];
+  const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
   const [bundle, setBundle] = useState<AuditBundle | null>(null);
   const [audit, setAudit] = useState<AuditMeta | null>(null);
   const [responses, setResponses] = useState<Record<number, ItemResponse>>({});
@@ -247,10 +257,46 @@ export function SectionChecklist() {
       <SopCue step="site" />
       <div className="grid gap-4">
         <div className="rounded-2xl bg-white p-3 text-sm shadow-sm ring-1 ring-line">
-          <p className="font-semibold text-navy">Risk control key</p>
-          <p className="mt-1 text-muted">
-            L and RL green, M and RM amber, H and RH red. An R prefix means a repeat finding from the previous audit.
-          </p>
+          <button
+            type="button"
+            aria-expanded={cheatSheetOpen}
+            onClick={() => setCheatSheetOpen((open) => !open)}
+            className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg bg-slate-bg px-3 text-left font-semibold text-navy"
+          >
+            <span>? Scoring &amp; Rating Cheat Sheet</span>
+            <span aria-hidden="true" className="text-xs">{cheatSheetOpen ? 'Hide ▲' : 'Show ▼'}</span>
+          </button>
+          {cheatSheetOpen ? (
+            <div className="mt-3 grid gap-3 text-sm">
+              <div>
+                <p className="font-semibold text-navy">Effectiveness of risk control</p>
+                <ul className="mt-1 grid gap-1 text-muted">
+                  <li><span className="font-bold text-ink">L</span> = Low risk: no or minor control weaknesses (compliant).</li>
+                  <li><span className="font-bold text-ink">M</span> = Medium risk: some control weaknesses, needs attention within 2 to 3 months.</li>
+                  <li><span className="font-bold text-ink">H</span> = High risk: serious control weaknesses, needs urgent attention.</li>
+                  <li><span className="font-bold text-ink">RL / RM / RH</span> = Repeat finding from the previous audit (same Low, Medium or High level).</li>
+                </ul>
+                <p className="mt-1 text-muted">Risk control sets the colour and flags repeat findings. It does not deduct points on its own.</p>
+              </div>
+              <div>
+                <p className="font-semibold text-navy">Penalty</p>
+                <ul className="mt-1 grid gap-1 text-muted">
+                  <li><span className="font-bold text-ink">N/A, To Note, Important note, Reminder for next audit, Action required, Urgent attention required</span>: records the finding in the report. 0 points deducted.</li>
+                  <li><span className="font-bold text-ink">-1</span>: deducts 1 point from the section score (out of 10).</li>
+                  <li><span className="font-bold text-ink">-2</span>: deducts 2 points from the section score (out of 10).</li>
+                </ul>
+              </div>
+              <div>
+                <p className="font-semibold text-navy">Overall score</p>
+                <p className="mt-1 text-muted">
+                  Each section starts at 10, minus its -1 and -2 deductions, multiplied by its weight (A x1, B x1, C x1, D x2, E x4, F x2, G x1, H x1, I x1). Maximum 140. Pass mark is 80%.
+                </p>
+                <p className="mt-1 text-muted">
+                  Follow-up: below 80% every 2 months, 80% to 89% every 3 months, 90% and above the standard annual cycle.
+                </p>
+              </div>
+            </div>
+          ) : null}
           <button
             type="button"
             onClick={jumpToNextUnanswered}
@@ -417,7 +463,10 @@ export function SectionChecklist() {
                               : 'border border-line bg-white'
                         }`}
                       >
-                        {risk}
+                        <span className="flex flex-col items-center leading-tight">
+                          <span>{risk}</span>
+                          <span className="text-[10px] font-semibold opacity-90">{RISK_SHORT_LABELS[risk]}</span>
+                        </span>
                       </button>
                     );
                   })}

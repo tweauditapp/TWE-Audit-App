@@ -186,7 +186,7 @@ export function scoreHeadline(score: AuditScore): string {
     }
     return `Provisional: ${score.overall}/${score.max} (${score.percent}%) · ${score.itemsCompleted} of ${score.itemsTotal} items reviewed`;
   }
-  return `${score.overall}/${score.max} (${score.percent}%)`;
+  return `${score.overall}/${score.max} (${Math.round((score.overall / score.max) * 100)}%)`;
 }
 
 export function accreditationLabel(score: AuditScore): string {

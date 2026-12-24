@@ -275,15 +275,20 @@ export async function buildAuditWorkbook(bundle: AuditBundle): Promise<ExcelJS.W
   sheet.getCell(`D${row}`).font = { name: 'Arial', size: 12, bold: true, color: { argb: WHITE } };
   sheet.getCell(`D${row}`).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: MAROON } };
   sheet.getCell(`E${row}`).value = { formula: `C${row}/140` };
-  sheet.getCell(`E${row}`).numFmt = '0.0%';
+  sheet.getCell(`E${row}`).numFmt = '0%';
   sheet.getCell(`E${row}`).font = { name: 'Arial', size: 14, bold: true, color: { argb: WHITE } };
   sheet.getCell(`E${row}`).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: MAROON } };
   sheet.getCell(`F${row}`).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: MAROON } };
   const totalRow = row;
 
-  sheet.getCell(`C${headerScoreRow}`).value = {
-    formula: `C${totalRow}&"/140 ("&TEXT(E${totalRow},"0%")&")"`,
-  };
+  // Completed audits show the template score. Incomplete audits are labelled provisional so
+  // unreviewed items (which carry no penalty yet) are not mistaken for a final 100%.
+  sheet.getCell(`C${headerScoreRow}`).value =
+    score.scoreState === 'final'
+      ? { formula: `C${totalRow}&"/140 ("&TEXT(E${totalRow},"0%")&")"` }
+      : {
+          formula: `C${totalRow}&"/140 ("&TEXT(E${totalRow},"0%")&") - PROVISIONAL: "&${score.itemsCompleted}&" of 68 items reviewed"`,
+        };
   sheet.getCell(`C${headerScoreRow}`).font = { name: 'Arial', size: 12, bold: true, color: { argb: MAROON } };
 
   const photoSheet = workbook.addWorksheet('Photo Index', {

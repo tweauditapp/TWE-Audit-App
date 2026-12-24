@@ -33,6 +33,14 @@ const SAMPLE_FINDINGS: DemoFinding[] = [
       'It remains the recommendation of the technical team that signage indicating the location of the RFA Centre should be mounted outside the Centre.',
   },
   {
+    item: 2,
+    risk: 'L',
+    penalty: 'To Note',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
     item: 4,
     risk: 'RM',
     penalty: 'Action required',
@@ -53,7 +61,7 @@ const SAMPLE_FINDINGS: DemoFinding[] = [
   {
     item: 7,
     risk: 'RM',
-    penalty: '-1',
+    penalty: 'Action required',
     details:
       'Two lights still need attention: one in the gym area and one in the FWC test area. Poor lighting increases the risk of trip and fall incidents.',
     recommendation:
@@ -78,9 +86,17 @@ const SAMPLE_FINDINGS: DemoFinding[] = [
       'The emergency fire procedure should be available on the notice board. A You are here indicator should be included on the floorplan.',
   },
   {
+    item: 10,
+    risk: 'RH',
+    penalty: 'Urgent attention required',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
     item: 12,
     risk: 'RH',
-    penalty: '-1',
+    penalty: 'Urgent attention required',
     details:
       'A Safe Operating Procedure for reporting an incident is available, but it still appears generic. There is currently no document available to report incidents or accidents at the time they occur.',
     recommendation:
@@ -116,11 +132,27 @@ const SAMPLE_FINDINGS: DemoFinding[] = [
   {
     item: 20,
     risk: 'H',
-    penalty: '-1',
+    penalty: 'Action required',
     details:
       'No proof of completed annual operator assessments was available on the day of the audit.',
     recommendation:
       'All formally trained RFA operators should complete a re-assessment annually and this should receive attention as soon as reasonably possible.',
+  },
+  {
+    item: 21,
+    risk: 'L',
+    penalty: 'To Note',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
+    item: 24,
+    risk: 'L',
+    penalty: 'To Note',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
   },
   {
     item: 25,
@@ -141,6 +173,14 @@ const SAMPLE_FINDINGS: DemoFinding[] = [
       'All documents should be dated when signed. RFA specific tasks should be included in the KRAs.',
   },
   {
+    item: 28,
+    risk: 'H',
+    penalty: 'Important note',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
     item: 29,
     risk: 'M',
     penalty: 'Important note',
@@ -151,34 +191,82 @@ const SAMPLE_FINDINGS: DemoFinding[] = [
   },
   {
     item: 30,
-    risk: 'M',
-    penalty: '-1',
+    risk: 'H',
+    penalty: 'Important note',
     details:
       'Scale calibration proof is available, but the scale needed to be switched on again after each client. Heart rate monitor checks appeared to have been completed ahead of the audit date.',
     recommendation:
       'Investigate the scale function. Daily checks must be performed on the day, not completed as a paper exercise.',
   },
   {
-    item: 33,
-    risk: 'H',
+    item: 31,
+    risk: 'RH',
     penalty: '-1',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
+    item: 32,
+    risk: 'H',
+    penalty: 'Reminder for next audit',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
+    item: 33,
+    risk: 'RM',
+    penalty: 'Action required',
     details:
       'PWC and FWC test elements require attention. Refer to the sample findings for missing bolts, incomplete checklists and equipment condition.',
     recommendation:
       'Please refer to the full quality assurance requirements for test element condition and checks.',
   },
   {
+    item: 34,
+    risk: 'RM',
+    penalty: 'Important note',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
+    item: 35,
+    risk: 'RH',
+    penalty: '-1',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
+    item: 36,
+    risk: 'L',
+    penalty: 'N/A',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
     item: 37,
-    risk: 'M',
-    penalty: 'Action required',
+    risk: 'H',
+    penalty: 'Important note',
     details:
       'Basic abilities screening for high risk clients is not consistently implemented.',
     recommendation:
       'As per RFASOP030 the basic abilities screening should be performed with high risk clients.',
   },
   {
+    item: 38,
+    risk: 'RH',
+    penalty: 'Action required',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
     item: 39,
-    risk: 'M',
+    risk: 'RH',
     penalty: 'Important note',
     details:
       'The method of taking waist measurements requires attention to ensure accuracy.',
@@ -186,18 +274,50 @@ const SAMPLE_FINDINGS: DemoFinding[] = [
       'Waist measurements should follow the documented RFA method.',
   },
   {
-    item: 44,
-    risk: 'RM',
+    item: 40,
+    risk: 'M',
+    penalty: 'Important note',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
+    item: 42,
+    risk: 'H',
     penalty: 'Action required',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
+    item: 43,
+    risk: 'H',
+    penalty: 'Important note',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
+    item: 44,
+    risk: 'H',
+    penalty: '-1',
     details:
       'The performance of PWC and FWC test elements requires attention. Please refer to the quality review for details.',
     recommendation:
       'Practice to continue. Adequate demonstration should be provided before clients start each assessment.',
   },
   {
+    item: 45,
+    risk: 'H',
+    penalty: 'Important note',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
     item: 46,
-    risk: 'M',
-    penalty: 'To Note',
+    risk: 'RH',
+    penalty: 'Action required',
     details:
       'Turnaround time for assessments and reports should be reviewed against the 480 minute benchmark.',
     recommendation:
@@ -205,8 +325,8 @@ const SAMPLE_FINDINGS: DemoFinding[] = [
   },
   {
     item: 47,
-    risk: 'M',
-    penalty: '-1',
+    risk: 'RM',
+    penalty: 'Important note',
     details:
       'Data capturing requires attention. Please refer to the quality review for details.',
     recommendation:
@@ -214,8 +334,8 @@ const SAMPLE_FINDINGS: DemoFinding[] = [
   },
   {
     item: 49,
-    risk: 'H',
-    penalty: '-1',
+    risk: 'RH',
+    penalty: '-2',
     details:
       'The following RFA specific procedures require attention: RFASOP003, RFASOP006, RFASOP008, RFASOP014, RFASOP024 and RFASOP025.',
     recommendation:
@@ -223,7 +343,7 @@ const SAMPLE_FINDINGS: DemoFinding[] = [
   },
   {
     item: 51,
-    risk: 'M',
+    risk: 'H',
     penalty: 'Important note',
     details:
       'Not all questions on the informed consent and medical declaration were completed.',
@@ -231,9 +351,17 @@ const SAMPLE_FINDINGS: DemoFinding[] = [
       'All questions included in the informed consent and medical declaration should be completed.',
   },
   {
+    item: 52,
+    risk: 'M',
+    penalty: 'Important note',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
     item: 53,
-    risk: 'H',
-    penalty: '-1',
+    risk: 'RM',
+    penalty: 'Urgent attention required',
     details:
       'The job risk profile library currently available is outdated, with a high risk of inaccurate analyses being used to determine fitness to work.',
     recommendation:
@@ -241,25 +369,49 @@ const SAMPLE_FINDINGS: DemoFinding[] = [
   },
   {
     item: 54,
-    risk: 'M',
-    penalty: 'Action required',
+    risk: 'RH',
+    penalty: '-1',
     details:
       'The inclusion of all appropriate information in RFA reports requires attention. Please refer to the quality review.',
     recommendation:
       "All necessary information related to a client's capacity to work should be included in the report.",
   },
   {
-    item: 57,
-    risk: 'M',
+    item: 55,
+    risk: 'H',
+    penalty: 'Important note',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
+    item: 56,
+    risk: 'H',
     penalty: 'Action required',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
+    item: 57,
+    risk: 'RH',
+    penalty: '-2',
     details:
       'Confidentiality agreements should be signed by all staff working with RFA client data, including locums.',
     recommendation:
       'Practice to continue. In the event that locums assist in the Centre they should also sign the confidentiality before commencing work at the Centre.',
   },
   {
+    item: 61,
+    risk: 'RM',
+    penalty: 'Action required',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
     item: 62,
-    risk: 'M',
+    risk: 'H',
     penalty: 'Important note',
     details:
       'The compliance undertaking is not consistently implemented with vocational rehabilitation clients.',
@@ -267,13 +419,53 @@ const SAMPLE_FINDINGS: DemoFinding[] = [
       'The available compliance undertaking should be implemented with all clients.',
   },
   {
-    item: 67,
+    item: 63,
+    risk: 'H',
+    penalty: 'Important note',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
+    item: 64,
+    risk: 'RH',
+    penalty: '-1',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
+    item: 65,
+    risk: 'RH',
+    penalty: '-1',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
+    item: 66,
     risk: 'L',
     penalty: 'To Note',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
+  },
+  {
+    item: 67,
+    risk: 'RM',
+    penalty: '-1',
     details:
       'Audit documentation was submitted. Going forward, documentation should be available 1 week prior to the scheduled audit date.',
     recommendation:
       'As per RFASOP022 audit documentation should be available 1 week prior to the scheduled audit date.',
+  },
+  {
+    item: 68,
+    risk: 'H',
+    penalty: 'Reminder for next audit',
+    details:
+      'Finding recorded in the April 2026 audit report. See the centre report for details.',
+    recommendation: '',
   },
 ];
 

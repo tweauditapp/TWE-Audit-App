@@ -129,7 +129,10 @@ export function QualityReview() {
         <p className="mt-3 text-sm text-muted">
           Compliance is calculated from 50 reviewed cases unless you change the number reviewed. Outcomes feed items 44, 47, 49 and 54.
         </p>
-        <p className="mt-3 text-2xl font-bold text-navy">Total score {qrTotalScore(review)}%</p>
+        <p className="mt-3 text-2xl font-bold text-navy">QR Compliance Score {qrTotalScore(review)}%</p>
+        <p className="mt-1 text-sm text-muted">
+          Starts at 100% (0 issues out of 50 cases). Enter any cases requiring attention below to update.
+        </p>
         <button
           type="button"
           disabled={locked}
